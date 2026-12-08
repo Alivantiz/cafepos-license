@@ -609,9 +609,25 @@ function PointBlock({ c, points, licenses, kaspiPhone, onChanged }) {
   const members = point ? licenses.filter(l => l.point_id === point.id) : []
 
   const assign = async (pointId) => {
+    // Добавление в точку подтягивает срок кассы к сроку точки (самый поздний
+    // среди её касс) — показываем это ДО нажатия, сервер делает то же самое
+    if (pointId) {
+      const others = licenses.filter(l => String(l.point_id) === String(pointId) && l.id !== c.id && l.expires_at)
+      const target = others.reduce((a, l) => (!a || new Date(l.expires_at) > new Date(a) ? l.expires_at : a), null)
+      if (target && c.expires_at && new Date(c.expires_at) < new Date(target)) {
+        const gift = Math.max(0, daysLeft(target) - Math.max(0, daysLeft(c.expires_at) ?? 0))
+        if (!await confirmDialog({
+          title: 'Добавить в точку?',
+          message: `У точки один срок: касса будет работать до ${fmtDate(target)} (сейчас до ${fmtDate(c.expires_at)}) — это +${gift} дн. Доплату за них возьмите отдельно.`,
+        })) return
+      }
+    }
     setBusy(true)
-    try { await api('points/assign', { license_id: c.id, point_id: pointId }); toast.ok(pointId ? 'Добавлена в точку' : 'Убрана из точки'); onChanged() }
-    catch (e) { toast.err(e.message) } finally { setBusy(false) }
+    try {
+      const r = await api('points/assign', { license_id: c.id, point_id: pointId })
+      toast.ok(!pointId ? 'Убрана из точки' : r?.aligned ? `Добавлена в точку, срок — до ${fmtDate(r.aligned.to)}` : 'Добавлена в точку')
+      onChanged()
+    } catch (e) { toast.err(e.message) } finally { setBusy(false) }
   }
   const create = async () => {
     setBusy(true)

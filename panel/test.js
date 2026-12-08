@@ -9,7 +9,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
-import { window_, isoDay, groupAliases, invoiceItemCode, invoiceCodePairs, dupBarcodes, invoiceNameKey, oneDigitFixes, modelStats, modelCost, bareModel, anthropicCost, pushEvents, encryptPush, b64u, EXPIRE_SOON_DAYS } from './public/_worker.js'
+import { pointExpiresAt, window_, isoDay, groupAliases, invoiceItemCode, invoiceCodePairs, dupBarcodes, invoiceNameKey, oneDigitFixes, modelStats, modelCost, bareModel, anthropicCost, pushEvents, encryptPush, b64u, EXPIRE_SOON_DAYS } from './public/_worker.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const WORKER_PATH = path.join(__dirname, 'public', '_worker.js')
@@ -222,6 +222,41 @@ async function testServerRoutes() {
     assert.strictEqual(empty.status, 404, 'точка без касс — отказ, а не тихий успех')
   }
   assert.strictEqual((await authed('/api/points/renew', { point_id: 'p1' })).status, 400, 'без дней — отказ')
+
+  // Касса, добавленная в точку, сразу получает срок точки (самый поздний
+  // среди касс точки) — с записью в историю. Срок позже точки не урезается.
+  for (const [mine, expectAligned, label] of [
+    [new Date(Date.now() + 5 * 86400000).toISOString(), true, 'отстающая касса дотянута до срока точки'],
+    [new Date(Date.now() + 90 * 86400000).toISOString(), false, 'срок позже точки — оплаченные дни не урезаются'],
+    [null, false, 'бессрочная касса не получает срок'],
+  ]) {
+    const real = global.fetch
+    const pointDate = new Date(Date.now() + 40 * 86400000).toISOString()
+    let patched = null, journal = null
+    global.fetch = async (url, init) => {
+      const u = String(url)
+      if (u.includes('license_renewals')) { journal = JSON.parse(init.body); return new Response(null, { status: 201 }) }
+      if (init?.method === 'PATCH') { patched = JSON.parse(init.body); return new Response(null, { status: 204 }) }
+      if (u.includes('id=eq.k3')) return new Response(JSON.stringify([{ id: 'k3', expires_at: mine }]), { status: 200 })
+      return new Response(JSON.stringify([{ expires_at: pointDate }, { expires_at: new Date(Date.now() + 10 * 86400000).toISOString() }]), { status: 200 })
+    }
+    const r = await authed('/api/points/assign', { license_id: 'k3', point_id: 'p1' })
+    global.fetch = real
+    assert.strictEqual(r.status, 200)
+    const out = await r.json()
+    assert.strictEqual(patched.point_id, 'p1')
+    if (expectAligned) {
+      assert.strictEqual(patched.expires_at, pointDate, label)
+      assert.deepStrictEqual(out.aligned, { from: mine, to: pointDate })
+      assert.strictEqual(journal.amount, null, 'выравнивание — без суммы')
+    } else {
+      assert.ok(!('expires_at' in patched), label)
+      assert.strictEqual(out.aligned, null)
+      assert.strictEqual(journal, null)
+    }
+  }
+  assert.strictEqual(pointExpiresAt([]), null)
+  assert.strictEqual(pointExpiresAt([{ expires_at: null }]), null, 'бессрочные — без срока')
   assert.strictEqual((await authed('/api/points/save', { name: '  ' })).status, 400, 'точка без названия — отказ')
 
   // Восстановление облачной копии: разрешение ограничено по времени (не
@@ -1913,8 +1948,40 @@ async function testPhotoView() {
   console.log('увеличение фото: OK')
 }
 
+// Список «Клиенты» по точкам: строка точки собирает кассы, касса без точки
+// и пробные остаются как были, выручка — сумма касс, срок — самый ранний.
+async function testPointGrouping() {
+  const { groupByPoint, searchText } = await import('./src/points.js')
+  const day = (shift) => new Date(Date.now() + shift * 86400000).toISOString()
+  const lic = (o) => ({ kind: 'license', revoked: false, hidden: false, telemetry: true, days: [], ...o })
+  const sale1 = day(-1), sale2 = day(-3)
+  const rows = groupByPoint([
+    lic({ id: 'a', subject: 'a', customer: 'Улжан 1', point_id: 7, expires_at: day(30), revenue7: 6500000, revenue30: 20000000, receipts30: 4000, last_sale_at: sale1, days: [{ day: '2026-12-01', revenue: 100, receipts: 2 }] }),
+    lic({ id: 'b', subject: 'b', customer: 'Улжан 2', point_id: 7, expires_at: day(30), revenue7: 1400000, revenue30: 5000000, receipts30: 1000, last_sale_at: sale2, contact: '+7 700', days: [{ day: '2026-12-01', revenue: 50, receipts: 1 }] }),
+    lic({ id: 'c', subject: 'c', customer: 'Марал', point_id: null, expires_at: day(1), revenue7: 5100000 }),
+  ], [{ kind: 'trial', subject: 't1', customer: 'Проба' }], [{ id: 7, name: 'Улжан' }, { id: 8, name: 'Пустая' }])
+  assert.deepStrictEqual(rows.map(r => r.subject), ['point:7', 'c', 't1'], 'точка одной строкой, без точки и пробные — как были; пустая точка не показывается')
+  const p = rows[0]
+  assert.strictEqual(p.customer, 'Улжан')
+  assert.strictEqual(p.members.length, 2)
+  assert.strictEqual(p.revenue7, 7900000, 'выручка точки — сумма касс')
+  assert.strictEqual(p.avgCheck, 5000, 'средний чек — по сумме выручки и чеков')
+  assert.strictEqual(p.last_sale_at, sale1, 'последняя продажа — самая свежая из касс')
+  assert.deepStrictEqual(p.days, [{ day: '2026-12-01', revenue: 150, receipts: 3 }], 'дни складываются')
+  assert.strictEqual(p.contact, '+7 700')
+  assert.ok(searchText(p).includes('улжан 2'), 'поиск находит точку по имени кассы')
+  // Истекает одна касса — истекает точка
+  const [q] = groupByPoint([
+    lic({ id: 'x', subject: 'x', customer: 'К1', point_id: 1, expires_at: day(40) }),
+    lic({ id: 'y', subject: 'y', customer: 'К2', point_id: 1, expires_at: day(5) }),
+  ], [], [{ id: 1, name: 'Точка' }])
+  assert.strictEqual(q.expires_at, day(5), 'срок точки — самый ранний из живых касс')
+  console.log('список по точкам: OK')
+}
+
 try {
   await testServerRoutes()
+  await testPointGrouping()
   await testAliasRoutes()
   await testHealthRoute()
   await testMissingColumns()
