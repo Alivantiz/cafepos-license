@@ -547,6 +547,14 @@ export function dupBarcodes(pairs) {
 // а не бухгалтерские периоды.
 export const isoDay = (shift = 0) => new Date(Date.now() + shift * 86400000).toISOString().slice(0, 10)
 
+// Срок точки — самый поздний среди её касс (как в «Продлить точку»):
+// null — у касс нет срока (бессрочные) или касс нет.
+export function pointExpiresAt(lics) {
+  const dated = (lics || []).filter(l => l.expires_at)
+  if (!dated.length) return null
+  return dated.reduce((a, l) => (new Date(l.expires_at) > new Date(a) ? l.expires_at : a), dated[0].expires_at)
+}
+
 // Свёртки по хвосту дней: выручка и чеки за 7 и 30 дней + средний чек.
 // Средний чек считаем от ТРИДЦАТИ дней: недельный слишком прыгает на маленьких
 // заведениях, где пара банкетов переворачивает картину.
@@ -1106,10 +1114,39 @@ export default {
       if (pathname === '/api/points/assign') {
         const { license_id, point_id } = await request.json()
         if (!license_id) return json({ error: 'Нужен id лицензии' }, 400)
+        // Касса, добавленная в точку, сразу получает срок точки (самый поздний
+        // среди её касс): у точки один срок. Раньше срок выравнивался только
+        // следующим «Продлить точку», и до него касса истекала отдельно.
+        // Если у кассы срок позже точки — не урезаем оплаченные дни: срок
+        // выровняется при продлении точки.
+        let patch = { point_id: point_id || null }, aligned = null
+        if (point_id) {
+          const [mineR, othersR] = await Promise.all([
+            sbFetch(`${db.url}/rest/v1/licenses?id=eq.${encodeURIComponent(license_id)}&select=id,expires_at`, { headers: db.headers }),
+            sbFetch(`${db.url}/rest/v1/licenses?point_id=eq.${encodeURIComponent(point_id)}&id=neq.${encodeURIComponent(license_id)}&select=expires_at`, { headers: db.headers }),
+          ])
+          if (!mineR.ok || !othersR.ok) return json({ error: `Supabase: ${mineR.status}/${othersR.status}` }, 502)
+          const mine = (await mineR.json())[0]
+          const target = pointExpiresAt(await othersR.json())
+          // Бессрочную кассу не трогаем; срок позже точки — тоже (см. выше)
+          if (mine && target && mine.expires_at && new Date(mine.expires_at) < new Date(target)) {
+            patch = { ...patch, expires_at: target }
+            aligned = { from: mine.expires_at, to: target }
+          }
+        }
         const r = await sbFetch(`${db.url}/rest/v1/licenses?id=eq.${encodeURIComponent(license_id)}`, {
-          method: 'PATCH', headers: { ...db.headers, Prefer: 'return=minimal' }, body: JSON.stringify({ point_id: point_id || null }) })
+          method: 'PATCH', headers: { ...db.headers, Prefer: 'return=minimal' }, body: JSON.stringify(patch) })
         if (!r.ok) return json({ error: `Supabase: ${r.status} ${await r.text()}` }, 502)
-        return json({ ok: true })
+        // В историю продлений — как у «Продлить точку», без суммы: иначе срок
+        // кассы сдвинулся бы молча, и в карточке было бы не видно почему
+        if (aligned) {
+          await sbFetch(`${db.url}/rest/v1/license_renewals`, {
+            method: 'POST', headers: { ...db.headers, Prefer: 'return=minimal' },
+            body: JSON.stringify({ license_id: String(license_id), amount: null, from_expires: aligned.from, to_expires: aligned.to,
+              days: Math.max(1, Math.ceil((new Date(aligned.to).getTime() - Math.max(Date.now(), new Date(aligned.from).getTime())) / 86400000)) }),
+          }).catch(() => {})
+        }
+        return json({ ok: true, aligned })
       }
 
       if (pathname === '/api/points/renew') {

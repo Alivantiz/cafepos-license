@@ -5,6 +5,7 @@ import { useMemo, useState } from 'react'
 import { daysLeft, daysAgo, fmtDate, money, agoText, isLive, useApi } from '../api'
 import { Tag, Spark, calendar, Modal } from '../ui'
 import Cloud from './Cloud'
+import { groupByPoint, searchText } from '../points'
 
 const status = (c) => {
   if (c.kind === 'trial') return { tone: 'warn', text: 'проба' }
@@ -70,20 +71,23 @@ export default function Clients({ data, onOpen, onIssue, cities, initialFilter }
   const [filter, setFilter] = useState(initialFilter || 'all')
   const [city, setCity] = useState('')
   const [sort, setSort] = useState({ col: 'revenue7', dir: 'desc' })
+  // Раскрытые точки: кассы точки видны под её строкой
+  const [open, setOpen] = useState(() => new Set())
+  const toggle = (id) => setOpen(s => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n })
 
+  // Строка — точка (магазин целиком), а не касса: см. points.js
   const all = useMemo(
-    () => [...(data.licenses || []), ...(data.trials || [])],
+    () => groupByPoint(data.licenses || [], data.trials || [], data.points || []),
     [data])
 
   const rows = useMemo(() => {
     const needle = q.trim().toLowerCase()
     let list = all.filter(c => {
-      if (needle && !((c.customer || '') + ' ' + (c.contact || '') + ' ' + (c.machine_id || '') + ' ' + c.subject)
-        .toLowerCase().includes(needle)) return false
+      if (needle && !searchText(c).includes(needle)) return false
       // Город есть только у лицензий и только там, где вендор его проставил;
       // пробные без города при выбранном городе не показываем — иначе фильтр
       // «Шиели» отвечал бы списком со всей страной.
-      if (city && String(c.city || '') !== city) return false
+      if (city && !(c.kind === 'point' ? c.members : [c]).some(m => String(m.city || '') === city)) return false
       const d = daysLeft(c.expires_at)
       // Скрытые видны только в своём фильтре — за этим их и скрывали.
       if (filter === 'hidden') return !!c.hidden
@@ -150,7 +154,9 @@ export default function Clients({ data, onOpen, onIssue, cities, initialFilter }
               </tr>
             </thead>
             <tbody>
-              {rows.map(c => <Row key={c.subject} c={c} onOpen={onOpen} />)}
+              {rows.map(c => c.kind === 'point' ? (
+                <PointRows key={c.subject} c={c} open={open.has(c.subject)} onToggle={() => toggle(c.subject)} onOpen={onOpen} />
+              ) : <Row key={c.subject} c={c} onOpen={onOpen} />)}
             </tbody>
           </table>
         </div>
@@ -160,19 +166,35 @@ export default function Clients({ data, onOpen, onIssue, cities, initialFilter }
   )
 }
 
-function Row({ c, onOpen }) {
+// Точка: строка с итогами по кассам, нажатие раскрывает кассы. Карточку
+// открывают с кассы — там срок, цена, ключи и «Продлить точку».
+function PointRows({ c, open, onToggle, onOpen }) {
+  const n = c.members.length
+  return (
+    <>
+      <Row c={c} onOpen={onToggle} sub={
+        <>{c.contact ? c.contact + ' · ' : ''}{open ? '▾' : '▸'} точка · {n} {n === 1 ? 'касса' : n < 5 ? 'кассы' : 'касс'}</>
+      } />
+      {open && c.members.map(m => <Row key={m.subject} c={m} onOpen={onOpen} nested />)}
+    </>
+  )
+}
+
+function Row({ c, onOpen, sub, nested }) {
   const s = status(c)
   const grow = c.prevRevenue7 > 0 ? Math.round((c.revenue7 - c.prevRevenue7) / c.prevRevenue7 * 100) : null
   const stale = (daysAgo(c.last_sale_at) ?? 99) >= 3
   return (
     <tr onClick={() => onOpen(c)}>
-      <td>
-        <div className="name">{c.customer || c.machine_id || c.subject}</div>
+      <td style={nested ? { paddingLeft: 32 } : undefined}>
+        <div className="name" style={nested ? { fontWeight: 400 } : undefined}>{c.customer || c.machine_id || c.subject}</div>
         <div className="muted2">
           {/* Телефон прямо в строке: сводка зовёт позвонить — значит номер
               должен быть виден, не спрятан на два клика вглубь. */}
-          {c.contact ? c.contact + ' · ' : ''}
-          {c.kind === 'trial' ? 'пробная установка' : (c.machine_id ? 'активирована' : 'не активирована')}
+          {sub ?? <>
+            {c.contact && !nested ? c.contact + ' · ' : ''}
+            {c.kind === 'trial' ? 'пробная установка' : (c.machine_id ? 'активирована' : 'не активирована')}
+          </>}
         </div>
       </td>
       <td><Tag tone={s.tone}>{s.text}</Tag></td>
@@ -195,7 +217,7 @@ function Row({ c, onOpen }) {
           </td>
           <td className="num">{c.avgCheck ? money(c.avgCheck) : '—'}</td>
           <td className="num" style={stale ? { color: 'var(--bad)' } : undefined}>{agoText(c.last_sale_at, c.telemetry ? 'продаж не было' : 'связи не было')}</td>
-          <td className="num muted">{c.registers ?? '—'}</td>
+          <td className="num muted">{nested ? '' : (c.registers ?? '—')}</td>
         </>
       )}
     </tr>
