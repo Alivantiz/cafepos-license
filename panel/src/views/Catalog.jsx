@@ -310,6 +310,15 @@ export default function Catalog({ onCounts, onReload }) {
       setListSel(new Set()); loadList(); loadReviewCounts()
     } catch (e) { toast.err(e.message) }
   }
+  const unhide = async () => {
+    const list = [...listSel]
+    if (!list.length) return
+    try {
+      const d = await api('catalog/unhide', { barcodes: list })
+      toast.ok(`Возвращено на кассы: ${d.count}`)
+      setListSel(new Set()); loadList(); loadReviewCounts()
+    } catch (e) { toast.err(e.message) }
+  }
   const pickPage = (on) => setListSel(s => {
     const n = new Set(s)
     ;(rows || []).forEach(r => on ? n.add(r.barcode) : n.delete(r.barcode))
@@ -335,14 +344,15 @@ export default function Catalog({ onCounts, onReload }) {
             <option value="updated">каталог: сначала свежие</option>
             <option value="stale">каталог: сначала нетронутые</option>
           </select>
-          {reviewCounts && reviewCounts.any > 0 && (
+          {reviewCounts && (reviewCounts.any > 0 || reviewCounts.hidden > 0) && (
             <select value={review} onChange={e => { setReview(e.target.value); setPage(0); setListSel(new Set()) }}
               style={{ maxWidth: 260 }}>
               <option value="">проверка: весь каталог</option>
               <option value="any">на проверке — все ({reviewCounts.any})</option>
-              {Object.entries(reviewCounts).filter(([k, n]) => k !== 'any' && n > 0).map(([k, n]) => (
+              {Object.entries(reviewCounts).filter(([k, n]) => k !== 'any' && k !== 'hidden' && n > 0).map(([k, n]) => (
                 <option key={k} value={k}>{k} ({n})</option>
               ))}
+              {reviewCounts.hidden > 0 && <option value="hidden">скрыты с касс ({reviewCounts.hidden})</option>}
             </select>
           )}
           {(internalOnly || since || sort !== 'barcode' || review) && (
@@ -351,7 +361,14 @@ export default function Catalog({ onCounts, onReload }) {
             </button>
           )}
         </div>
-        {review && (
+        {review === 'hidden' && (
+          <div className="muted2" style={{ marginTop: 8 }}>
+            Эти карточки кассы НЕ получают. В основном это внутренние коды «2…» одного магазина:
+            у соседа под тем же номером другой товар. Если видите настоящий заводской код —
+            отметьте и «Вернуть на кассы».
+          </div>
+        )}
+        {review && review !== 'hidden' && (
           <div className="muted2" style={{ marginTop: 8 }}>
             Эти карточки одобрены и работают на кассах — пометка только для вас.
             Посмотрите: верно — «✓ Всё верно»; неверно — «✎ править» (сохранение тоже снимает пометку)
@@ -524,7 +541,8 @@ export default function Catalog({ onCounts, onReload }) {
         {listSel.size > 0 && (
           <div className="row" style={{ marginBottom: 10, flexWrap: 'wrap' }}>
             <span className="muted2">Выбрано: {listSel.size}</span>
-            {review && <button className="btn pri sm" onClick={reviewOk}>✓ Всё верно</button>}
+            {review === 'hidden' && <button className="btn pri sm" onClick={unhide}>Вернуть на кассы</button>}
+            {review && review !== 'hidden' && <button className="btn pri sm" onClick={reviewOk}>✓ Всё верно</button>}
             <button className={'btn sm' + (review ? '' : ' pri')} onClick={() => setBulkCat(true)}>Сменить категорию</button>
             <button className="btn sm" onClick={bulkDelete}>Удалить выбранные</button>
             <button className="btn ghost sm" onClick={() => setListSel(new Set())}>Снять</button>
@@ -669,7 +687,7 @@ function EditModal({ row, pending, cats, onClose, onSaved }) {
   const save = async () => {
     setBusy(true)
     try {
-      await api('catalog/upsert', { venue_id: row?.venue_id, ...f })
+      await api('catalog/upsert', { venue_id: row?.venue_id, ...f, ...(row?.status === 'hidden' ? { status: 'hidden' } : {}) })
       toast.ok('Сохранено'); onSaved()
     } catch (e) { toast.err(e.message); setBusy(false) }
   }

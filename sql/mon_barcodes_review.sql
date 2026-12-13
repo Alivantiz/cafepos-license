@@ -50,3 +50,12 @@ update public.mon_barcodes set price = null, review = array_append(coalesce(revi
 --    названию без учёта регистра и лишних пробелов. Одобренным добавлена пометка
 --    «категория проставлена автоматически». Итог: без категории осталось 2 643
 --    одобренных (было 16 096), с автокатегорией — 13 460.
+
+-- 6. Внутренние коды «2…» скрыты с касс (команда владельца 13.12.2026):
+--    status 'hidden' — mon_barcode_lookup и mon_barcodes_known смотрят только
+--    approved, так что чужим кассам они не подсказываются. Свой магазин (XUTD)
+--    забирает собственные карточки по venue_id без фильтра статуса — у него
+--    ничего не меняется. В панели: «скрыты с касс» → «Вернуть на кассы».
+--    Список скрытых — public.mon_barcodes_hidden_20261213. Откат:
+--      update public.mon_barcodes b set status = 'approved' from public.mon_barcodes_hidden_20261213 h
+--       where h.venue_id = b.venue_id and h.barcode = b.barcode and b.status = 'hidden';

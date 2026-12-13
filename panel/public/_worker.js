@@ -1913,7 +1913,27 @@ export default {
             if (!r.ok) return json({ error: `Supabase: ${r.status} ${await r.text()}` }, 502)
             out[reason || 'any'] = Number((r.headers.get('content-range') || '').split('/')[1]) || 0
           }
+          const h = await sbFetch(`${db2.url}/rest/v1/mon_barcodes?select=barcode&status=eq.hidden&limit=1`,
+            { headers: { ...db2.headers, Prefer: 'count=exact' } })
+          if (!h.ok) return json({ error: `Supabase: ${h.status} ${await h.text()}` }, 502)
+          out.hidden = Number((h.headers.get('content-range') || '').split('/')[1]) || 0
           return json({ counts: out })
+        }
+
+        // Вернуть скрытые карточки на кассы — снова одобренные.
+        if (pathname === '/api/catalog/unhide') {
+          const { barcodes } = await request.json()
+          const list = Array.isArray(barcodes) ? [...new Set(barcodes.map(b => String(b).trim()).filter(Boolean))] : []
+          if (!list.length) return json({ error: 'Не выбраны штрихкоды' }, 400)
+          if (list.length > 500) return json({ error: 'За раз не больше 500 штрихкодов' }, 400)
+          const inList = list.map(b => encodeURIComponent('"' + b.replace(/"/g, '') + '"')).join(',')
+          const patch = await sbFetch(`${db2.url}/rest/v1/mon_barcodes?status=eq.hidden&barcode=in.(${inList})`, {
+            method: 'PATCH',
+            headers: { ...db2.headers, Prefer: 'return=minimal' },
+            body: JSON.stringify({ status: 'approved' })
+          })
+          if (!patch.ok) return json({ error: `Supabase: ${patch.status} ${await patch.text()}` }, 502)
+          return json({ ok: true, count: list.length })
         }
 
         // «Всё верно»: снять пометку у выбранных. Как и прочие массовые
@@ -2031,7 +2051,9 @@ export default {
           const order = sort === 'updated' ? 'updated_at.desc'
             : sort === 'stale' ? 'updated_at.asc'   // «сначала нетронутые»: то, что правил только что, уезжает в хвост
             : 'barcode.asc'
-          let qs = `status=eq.approved&order=${order}&limit=${per}&offset=${off}`
+          // 'hidden' — скрытые с касс (внутренние коды «2…», ревизия 13.12.2026):
+          // кассы их не получают, но вендор должен их видеть и мочь вернуть.
+          let qs = `status=eq.${review === 'hidden' ? 'hidden' : 'approved'}&order=${order}&limit=${per}&offset=${off}`
           qs += sinceFilter(since)
           if (term) qs += `&or=(barcode.ilike.*${encodeURIComponent(term)}*,name.ilike.*${encodeURIComponent(term)}*)`
           if (internalOnly) qs += INTERNAL_FILTER
@@ -2159,7 +2181,9 @@ export default {
             // По умолчанию — одобрено: руками вендор заводит уже готовую строку.
             // 'pending' приходит только от кнопки «Отменить» после отклонения:
             // карточка возвращается ровно туда, откуда её убрали, — в очередь.
-            status: status === 'pending' ? 'pending' : 'approved',
+            // 'hidden' — правка скрытой карточки не возвращает её на кассы:
+            // для этого есть отдельная кнопка «Вернуть на кассы».
+            status: status === 'pending' ? 'pending' : status === 'hidden' ? 'hidden' : 'approved',
             // Вендор открыл карточку и сохранил — значит, посмотрел её:
             // пометка «на проверку» больше не нужна.
             review: null,
