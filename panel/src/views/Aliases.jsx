@@ -46,9 +46,16 @@ export default function Aliases({ onCounts, onReload }) {
     let list = data?.rows || []
     if (tab !== 'pending') {
       list = [...list].sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')))
+    } else {
+      // Сверху — строки, где магазины уже прислали код сканом: там работы на
+      // одно нажатие. Без этого они тонули под тысячами старых написаний без
+      // кода (очередь идёт по частоте, а у свежего скана частота 1).
+      const rank = r => (r.proposed && !r.disputed ? 0 : r.disputed ? 1 : 2)
+      list = [...list].sort((a, b) => rank(a) - rank(b) || b.hits - a.hits)
     }
     return list
   }, [data, tab])
+  const readyCount = tab === 'pending' ? tabRows.filter(r => r.proposed).length : 0
   const rows = searching ? (found || []) : tabRows
   const afterChange = () => { reload(); if (searching) setSearchTick(t => t + 1) }
   useEffect(() => { if (tab === 'pending') onCounts?.(data?.total ?? tabRows.length) }, [data, tab])
@@ -59,14 +66,14 @@ export default function Aliases({ onCounts, onReload }) {
   const pages = Math.max(1, Math.ceil(rows.length / PER_PAGE))
   const shown = rows.slice(page * PER_PAGE, (page + 1) * PER_PAGE)
 
-  // Бесспорные — те, где сами магазины с трёх независимых точек привязали один
-  // и тот же код. Искать в них нечего, а разбирать по одной — терять вечер.
+  // Бесспорные — те, где сами магазины с двух независимых точек привязали один
+  // и тот же код (облако одобряет такие само; кнопка — для старых строк). Искать в них нечего, а разбирать по одной — терять вечер.
   const trustedCount = tabRows.filter(r => r.trusted).length
   const [approving, setApproving] = useState(false)
   const approveTrusted = async () => {
     if (!await confirmDialog({
       title: 'Одобрить бесспорные?',
-      message: `${trustedCount} — их код независимо привязали по три и больше магазинов. Спорные и одиночные останутся вам.`,
+      message: `${trustedCount} — их код независимо привязали два и больше магазинов. Спорные, одиночные, внутренние «2…» и коды коробок останутся вам.`,
       confirmText: 'Одобрить',
     })) return
     setApproving(true)
@@ -103,7 +110,7 @@ export default function Aliases({ onCounts, onReload }) {
         <span className="muted" style={{ fontSize: 13 }}>
           {searching
             ? (found == null ? 'ищу…' : `${found.length} по всем вкладкам`)
-            : data?.total != null ? `${data.total} всего` : ''}
+            : data?.total != null ? `${data.total} всего${readyCount ? ` · с кодом от магазинов ${readyCount} — они сверху` : ''}` : ''}
         </span>
       </div>
 
@@ -188,17 +195,19 @@ function AliasCard({ r, onDone, tab, showStatus }) {
     } catch (e) { toast.err(e.message) } finally { setBusy(false) }
   }
 
-  const bind = async () => {
-    if (!/^\d{8,14}$/.test(bc.trim())) { toast.err('Штрихкод — 8–14 цифр'); return }
+  // code — готовый ответ магазинов («Согласиться») без перепечатывания в поле.
+  const bind = async (code) => {
+    const val = typeof code === 'string' ? code : bc.trim()
+    if (!/^\d{8,14}$/.test(val)) { toast.err('Штрихкод — 8–14 цифр'); return }
     if (bound && !await confirmDialog({
       title: 'Изменить штрихкод',
-      message: `«${r.raw_name}» сейчас привязано к ${r.barcode}. Заменить на ${bc.trim()}? Новый код уедет на все кассы при следующем их запуске.`,
+      message: `«${r.raw_name}» сейчас привязано к ${r.barcode}. Заменить на ${val}? Новый код уедет на все кассы при следующем их запуске.`,
       confirmText: 'Заменить',
     })) return
     setBusy(true)
     try {
       // force — осознанная правка уже разобранной строки (см. aliasByNorm)
-      await api('aliases/bind', { id: r.id, barcode: bc.trim(), force: bound })
+      await api('aliases/bind', { id: r.id, barcode: val, force: bound })
       toast.ok(bound ? 'Код заменён — уедет на кассы' : 'Привязано — уедет на кассы'); onDone()
     }
     catch (e) { toast.err(e.message) } finally { setBusy(false) }
@@ -261,13 +270,31 @@ function AliasCard({ r, onDone, tab, showStatus }) {
       {editable && r.proposed && (
         <div className="muted" style={{ marginTop: 10, fontSize: 13 }}>
           {r.disputed
-            ? <>точки прислали <b>разные</b> коды — нужен ваш выбор</>
+            ? <>
+                точки прислали <b>разные</b> коды — выберите верный:
+                <div className="row" style={{ marginTop: 8, gap: 8, flexWrap: 'wrap' }}>
+                  {(r.proposals || []).map(p => (
+                    <button key={p.code} className="btn sm" disabled={busy} onClick={() => bind(p.code)}>
+                      {p.code} · {p.venues} {p.venues === 1 ? 'точка' : p.venues < 5 ? 'точки' : 'точек'}
+                    </button>
+                  ))}
+                </div>
+              </>
             : <>магазины уже привязали <b>{r.proposed}</b> ({r.proposed_venues} {r.proposed_venues === 1 ? 'точка' : r.proposed_venues < 5 ? 'точки' : 'точек'})</>}
           {!r.disputed && <CodeName r={r} />}
-          {!r.disputed && (
-            <button className="btn sm" style={{ marginLeft: 8 }} onClick={() => setBc(r.proposed)}>
-              подставить
-            </button>
+          {!r.disputed && r.risky && (
+            <div style={{ color: 'var(--bad)', marginTop: 4 }}>
+              {String(r.proposed).length === 14
+                ? 'это 14 цифр — обычно код коробки, а не штуки: по нему касса товар на продаже не найдёт'
+                : 'код начинается на «2» — внутренний код магазина, у соседей под ним другой товар'}
+            </div>
+          )}
+          {!r.disputed && !bound && (
+            <div className="row" style={{ marginTop: 8, gap: 8 }}>
+              <button className="btn sm pri" disabled={busy} onClick={() => bind(r.proposed)}>
+                ✓ Согласиться: {r.proposed}
+              </button>
+            </div>
           )}
         </div>
       )}
@@ -297,7 +324,7 @@ function AliasCard({ r, onDone, tab, showStatus }) {
           )}
 
           <div className="row" style={{ marginTop: 10, gap: 8 }}>
-            <button className="btn sm pri" disabled={busy} onClick={bind}>{bound ? 'Изменить код' : 'Привязать'}</button>
+            <button className={'btn sm' + (r.proposed && !bound ? '' : ' pri')} disabled={busy} onClick={bind}>{bound ? 'Изменить код' : 'Привязать'}</button>
             {bound
               ? <button className="btn sm" disabled={busy} onClick={unbind}>Отвязать</button>
               : <button className="btn sm" disabled={busy} onClick={reject}>Мусор</button>}

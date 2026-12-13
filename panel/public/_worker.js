@@ -115,7 +115,16 @@ export function publicPayInfo(row) {
 // тот же код к одному написанию, чтобы вендору осталось согласиться, а не
 // искать код руками. Три — потому что две точки одной сети могут повторить
 // одну и ту же ошибку внедренца, а три независимых магазина уже нет.
-export const TRUST_VENUES = 3
+// Столько же, сколько у облачного автоодобрения (sql/mon_alias_autoapprove.sql,
+// решение владельца 13.12.2026): панель и облако должны считать бесспорным
+// одно и то же, иначе кнопка «Одобрить бесспорные» обещает не то, что сделает
+// облако само.
+export const TRUST_VENUES = 2
+
+// Коды, которые сами не одобряем ни здесь, ни в облаке: внутренний «2…» у
+// каждого магазина свой, а 14 цифр — обычно код коробки, по нему касса товар
+// на продаже не найдёт.
+export const riskyAliasCode = (code) => /^2/.test(String(code || '')) || String(code || '').length === 14
 
 export function groupAliases(rows) {
   const by = new Map()
@@ -154,9 +163,12 @@ export function groupAliases(rows) {
         ...rest,
         proposed: barcode ?? null,
         proposed_venues: venues ?? 0,
+        // Все присланные варианты — для спорной строки, чтобы выбор был из чего.
+        proposals: sorted.map(([code, n]) => ({ code, venues: n })),
         disputed,
-        // Бесспорная строка: один вариант кода и он пришёл с трёх точек.
-        trusted: !!barcode && !disputed && venues >= TRUST_VENUES,
+        // Бесспорная строка: один вариант кода, пришёл с двух точек и не «рискованный».
+        risky: !!barcode && riskyAliasCode(barcode),
+        trusted: !!barcode && !disputed && venues >= TRUST_VENUES && !riskyAliasCode(barcode),
       }
     })
     .sort((a, b) => b.hits - a.hits)

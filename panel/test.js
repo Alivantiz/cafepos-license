@@ -799,7 +799,26 @@ async function testAliasRoutes() {
     { id: 1, raw_name_norm: 'д', raw_name: 'Д', hits: 1, barcode: '4870000000022' },
     { id: 2, raw_name_norm: 'д', raw_name: 'Д', hits: 1, barcode: '4870000000022' },
   ])[0]
-  assert.strictEqual(twoOnly.trusted, false, 'двух точек мало: одна сеть может повторить ошибку внедренца')
+  assert.strictEqual(twoOnly.trusted, true, 'две точки — бесспорно, как у облачного автоодобрения')
+
+  const oneOnly = groupAliases([
+    { id: 1, raw_name_norm: 'о', raw_name: 'О', hits: 1, barcode: '4870000000022' },
+  ])[0]
+  assert.strictEqual(oneOnly.trusted, false, 'одна точка — ждёт вендора')
+  assert.strictEqual(oneOnly.proposed, '4870000000022', 'но код уже подставлен')
+
+  const internal = groupAliases([
+    { id: 1, raw_name_norm: 'в', raw_name: 'В', hits: 1, barcode: '2000000000015' },
+    { id: 2, raw_name_norm: 'в', raw_name: 'В', hits: 1, barcode: '2000000000015' },
+  ])[0]
+  assert.strictEqual(internal.trusted, false, 'внутренний код «2…» сам не одобряется')
+  assert.strictEqual(internal.risky, true, 'и помечен для вендора')
+
+  const box = groupAliases([
+    { id: 1, raw_name_norm: 'я', raw_name: 'Я', hits: 1, barcode: '14870000000019' },
+    { id: 2, raw_name_norm: 'я', raw_name: 'Я', hits: 1, barcode: '14870000000019' },
+  ])[0]
+  assert.strictEqual(box.trusted, false, '14 цифр — код коробки, сам не одобряется')
 
   const conflict = groupAliases([
     { id: 1, raw_name_norm: 'с', raw_name: 'С', hits: 1, barcode: '4870000000033' },
@@ -809,6 +828,7 @@ async function testAliasRoutes() {
   ])[0]
   assert.strictEqual(conflict.disputed, true, 'точки прислали разные коды — это спор');
   assert.strictEqual(conflict.trusted, false, 'спорное не одобряем автоматом даже при трёх точках')
+  assert.deepStrictEqual(conflict.proposals.map(x => x.code), ['4870000000033', '4870000000044'], 'спорной строке видны все варианты, лидер первым')
 
   // Время группы — самое свежее из всех точек. По нему «Привязанные» кладут
   // сверху то, что вендор разобрал только что: по частоте оно улетает в хвост,
