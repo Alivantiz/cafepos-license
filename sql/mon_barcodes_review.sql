@@ -43,3 +43,10 @@ update public.mon_barcodes set price = null, review = array_append(coalesce(revi
 --   update public.mon_barcodes b set name = k.name, category = k.category, price = k.price, review = null
 --     from public.mon_barcodes_bak_20261213 k where k.venue_id = b.venue_id and k.barcode = b.barcode;
 -- Снять все пометки: update public.mon_barcodes set review = null where review is not null;
+
+-- 5. Категории для карточек без категории (выполнено 13.12.2026): 15 383 разных
+--    названия разложены по общим 26 категориям по смыслу (агенты, вручную, без
+--    правил по словам); 2 107 непонятных оставлены пустыми. Совпадение — по
+--    названию без учёта регистра и лишних пробелов. Одобренным добавлена пометка
+--    «категория проставлена автоматически». Итог: без категории осталось 2 643
+--    одобренных (было 16 096), с автокатегорией — 13 460.
