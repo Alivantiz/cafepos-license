@@ -10,6 +10,8 @@
 --
 -- Не одобряем сами, если:
 --   • штрихкод внутренний («2…») — у каждого магазина свой товар под ним;
+--   • 14 цифр (ITF-14) — чаще код коробки, а не штуки: по нему касса товар
+--     на продаже не найдёт;
 --   • это написание у кого-то привязано к ДРУГОМУ коду — спорный случай,
 --     решает вендор;
 --   • вендор уже отклонял эту пару — решение человека не перебиваем.
@@ -26,7 +28,7 @@ declare
   conflicts int;
   rejected int;
 begin
-  if new.barcode is null or new.barcode = '' or new.barcode like '2%' then
+  if new.barcode is null or new.barcode = '' or new.barcode like '2%' or length(new.barcode) = 14 then
     return null;
   end if;
   select count(distinct venue_id) into venues
