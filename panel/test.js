@@ -852,6 +852,26 @@ async function testAliasRoutes() {
   assert.strictEqual(reviewFilter('any'), '&review=not.is.null', 'любая пометка')
   assert.strictEqual(reviewFilter('x),or=(status.eq.pending'), '', 'неизвестная причина игнорируется')
   assert.ok(reviewFilter(REVIEW_REASONS[0]).startsWith('&review=cs.'), 'одна причина — через «содержит»')
+  {
+    // Подсчёт пометок: по запросу на причину + скрытые; число — из content-range.
+    const real = global.fetch
+    const seen = []
+    global.fetch = async (url) => {
+      seen.push(String(url))
+      return new Response('[]', { status: 200, headers: { 'content-range': '0-0/7' } })
+    }
+    const { default: worker } = await import(pathToFileURL(WORKER_PATH).href)
+    const r = await worker.fetch(new Request('https://x.test/api/catalog/reviewCounts', {
+      method: 'POST', headers: { 'x-panel-key': 'secret' }, body: '{}'
+    }), { PANEL_PASSWORD: 'secret', SUPABASE_URL: 'https://db.test', SUPABASE_SERVICE_ROLE_KEY: 'k', MONITOR_SUPABASE_URL: 'https://mon.test', MONITOR_SUPABASE_SERVICE_ROLE_KEY: 'mk' })
+    global.fetch = real
+    assert.strictEqual(r.status, 200, 'подсчёт пометок отвечает')
+    const { counts } = await r.json()
+    assert.strictEqual(counts.any, 7, 'всего на проверке')
+    assert.strictEqual(counts.hidden, 7, 'скрытые с касс')
+    assert.ok(seen.every(u => u.startsWith('https://mon.test/rest/v1/mon_barcodes?')), 'спрашиваем только монитор')
+    assert.ok(seen.some(u => u.includes('status=eq.hidden')), 'скрытые считаются отдельно')
+  }
   console.log('пометки на проверку: OK')
 }
 

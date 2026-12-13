@@ -103,8 +103,11 @@ export default function Catalog({ onCounts, onReload }) {
     api('catalog/reviewCategories', { review }).then(d => setRevCats(d.rows || [])).catch(() => setRevCats(null))
   }, [review])
   useEffect(() => { loadRevCats() }, [loadRevCats])
+  const [reviewErr, setReviewErr] = useState(null)
   const loadReviewCounts = useCallback(() => {
-    api('catalog/reviewCounts').then(d => setReviewCounts(d.counts || null)).catch(() => {})
+    api('catalog/reviewCounts')
+      .then(d => { setReviewCounts(d.counts || null); setReviewErr(null) })
+      .catch(e => setReviewErr(e.message))
   }, [])
   useEffect(() => { loadReviewCounts() }, [loadReviewCounts])
   const [since, setSince] = useState('')
@@ -353,6 +356,34 @@ export default function Catalog({ onCounts, onReload }) {
 
   return (
     <>
+      {/* Перепроверка каталога — главная работа на ближайшие недели, поэтому
+          вход в неё — заметная кнопка сверху, а не пункт в списке фильтров. */}
+      {!review && reviewCounts && (reviewCounts.any > 0 || reviewCounts.hidden > 0) && (
+        <div className="card" style={{ marginBottom: 16, borderColor: 'var(--warn, #d97706)' }}>
+          <div style={{ fontWeight: 600 }}>Перепроверка каталога</div>
+          <div className="muted2" style={{ marginTop: 4 }}>
+            На проверке {reviewCounts.any} карточек — они работают на кассах, пометка только для вас.
+            {reviewCounts.hidden > 0 && <> Ещё {reviewCounts.hidden} скрыты с касс (внутренние коды «2…»).</>}
+          </div>
+          <div className="row" style={{ marginTop: 10, gap: 8, flexWrap: 'wrap' }}>
+            {reviewCounts.any > 0 && (
+              <button className="btn pri sm" onClick={() => { setReview('any'); setRevCat(null); setPage(0); setListSel(new Set()) }}>
+                Разобрать · {reviewCounts.any}
+              </button>
+            )}
+            {reviewCounts.hidden > 0 && (
+              <button className="btn sm" onClick={() => { setReview('hidden'); setRevCat(null); setPage(0); setListSel(new Set()) }}>
+                Скрытые с касс · {reviewCounts.hidden}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+      {reviewErr && (
+        <div className="card" style={{ marginBottom: 16, borderColor: 'var(--bad)' }}>
+          Не удалось загрузить перепроверку каталога: {reviewErr}
+        </div>
+      )}
       <div className="card" style={{ marginBottom: 16, padding: '10px 12px' }}>
         <div className="row filterbar">
           <label className="row" style={{ gap: 6, margin: 0 }}>
