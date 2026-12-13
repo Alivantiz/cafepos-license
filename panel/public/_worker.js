@@ -1938,21 +1938,35 @@ export default {
           return json({ ok: true, count: list.length })
         }
 
-        // «Всё верно»: снять пометку у выбранных. Как и прочие массовые
-        // действия — по штрихкоду, во всех заведениях сразу.
-        if (pathname === '/api/catalog/reviewOk') {
-          const { barcodes } = await request.json()
-          const list = Array.isArray(barcodes) ? [...new Set(barcodes.map(b => String(b).trim()).filter(Boolean))] : []
-          if (!list.length) return json({ error: 'Не выбраны штрихкоды' }, 400)
-          if (list.length > 500) return json({ error: 'За раз не больше 500 штрихкодов' }, 400)
-          const inList = list.map(b => encodeURIComponent('"' + b.replace(/"/g, '') + '"')).join(',')
-          const patch = await sbFetch(`${db2.url}/rest/v1/mon_barcodes?barcode=in.(${inList})`, {
-            method: 'PATCH',
-            headers: { ...db2.headers, Prefer: 'return=minimal' },
-            body: JSON.stringify({ review: null })
+        // Сколько помеченных в каждой категории — для разбора группами.
+        if (pathname === '/api/catalog/reviewCategories') {
+          const { review } = await request.json().catch(() => ({}))
+          const reason = review === 'hidden' || review === 'any' || REVIEW_REASONS.includes(review) ? review : 'any'
+          const r = await sbFetch(`${db2.url}/rest/v1/rpc/mon_review_categories`, {
+            method: 'POST', headers: db2.headers, body: JSON.stringify({ p_reason: reason })
           })
-          if (!patch.ok) return json({ error: `Supabase: ${patch.status} ${await patch.text()}` }, 502)
-          return json({ ok: true, count: list.length })
+          if (!r.ok) return json({ error: `Supabase: ${r.status} ${await r.text()}` }, 502)
+          return json({ rows: await r.json() })
+        }
+
+        // «Всё верно»: снять пометку у выбранных штрихкодов или у всей
+        // категории. Снимается только просматриваемая причина (sql/mon_review_fns.sql),
+        // по штрихкоду — во всех заведениях сразу, как и прочие массовые действия.
+        if (pathname === '/api/catalog/reviewOk') {
+          const { barcodes, review, category } = await request.json()
+          const reason = review === 'any' || REVIEW_REASONS.includes(review) ? review : null
+          if (!reason) return json({ error: 'Не указана пометка' }, 400)
+          const list = Array.isArray(barcodes) ? [...new Set(barcodes.map(b => String(b).trim()).filter(Boolean))] : []
+          if (!list.length && typeof category !== 'string') return json({ error: 'Не выбраны штрихкоды' }, 400)
+          if (list.length > 500) return json({ error: 'За раз не больше 500 штрихкодов' }, 400)
+          const r = await sbFetch(`${db2.url}/rest/v1/rpc/mon_review_ok`, {
+            method: 'POST', headers: db2.headers,
+            body: JSON.stringify(list.length
+              ? { p_reason: reason, p_barcodes: list }
+              : { p_reason: reason, p_category: category })
+          })
+          if (!r.ok) return json({ error: `Supabase: ${r.status} ${await r.text()}` }, 502)
+          return json({ ok: true, count: Number(await r.json()) || 0 })
         }
 
         if (pathname === '/api/catalog/pending') {
@@ -2040,7 +2054,7 @@ export default {
         }
 
         if (pathname === '/api/catalog/list') {
-          const { q, page, internalOnly, since, sort, review } = await request.json()
+          const { q, page, internalOnly, since, sort, review, category } = await request.json()
           const term = String(q || '').trim()
           const per = 200
           const off = Math.max(0, Number(page) || 0) * per
@@ -2060,6 +2074,10 @@ export default {
           if (term) qs += `&or=(barcode.ilike.*${encodeURIComponent(term)}*,name.ilike.*${encodeURIComponent(term)}*)`
           if (internalOnly) qs += INTERNAL_FILTER
           qs += reviewFilter(review)
+          // Категория при перепроверке: '' — карточки без категории.
+          if (typeof category === 'string') {
+            qs += category === '' ? '&category=is.null' : `&category=eq.${encodeURIComponent(category)}`
+          }
           // count=estimated, а не exact: точный подсчёт по справочнику из сотен
           // тысяч строк — полный проход по таблице на КАЖДЫЙ ввод буквы в
           // поиске. Именно так запрос и повисал в «Pending». Оценки хватает:

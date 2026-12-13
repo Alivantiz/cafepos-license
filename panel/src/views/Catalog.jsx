@@ -95,6 +95,14 @@ export default function Catalog({ onCounts, onReload }) {
   // уходят на кассы — пометка только для вендора.
   const [review, setReview] = useState('')
   const [reviewCounts, setReviewCounts] = useState(null)
+  // Разбор группами: категории с числом помеченных; null — все категории.
+  const [revCat, setRevCat] = useState(null)
+  const [revCats, setRevCats] = useState(null)
+  const loadRevCats = useCallback(() => {
+    if (!review) { setRevCats(null); return }
+    api('catalog/reviewCategories', { review }).then(d => setRevCats(d.rows || [])).catch(() => setRevCats(null))
+  }, [review])
+  useEffect(() => { loadRevCats() }, [loadRevCats])
   const loadReviewCounts = useCallback(() => {
     api('catalog/reviewCounts').then(d => setReviewCounts(d.counts || null)).catch(() => {})
   }, [])
@@ -133,11 +141,12 @@ export default function Catalog({ onCounts, onReload }) {
   const loadList = useCallback(async () => {
     const my = ++seq.current
     try {
-      const d = await api('catalog/list', { q, page, internalOnly, since, sort, review })
+      const d = await api('catalog/list', { q, page, internalOnly, since, sort, review,
+        ...(review && revCat !== null ? { category: revCat } : {}) })
       if (my !== seq.current) return
       setRows(d.rows || []); setTotal(d.total ?? null)
     } catch (e) { if (my === seq.current) toast.err(e.message) }
-  }, [q, page, internalOnly, since, sort, review])
+  }, [q, page, internalOnly, since, sort, review, revCat])
 
   useEffect(() => { loadPending() }, [loadPending])
   // Список категорий перечитываем и после сохранения карточки: заведённая
@@ -296,7 +305,7 @@ export default function Catalog({ onCounts, onReload }) {
     try {
       const d = await api('catalog/bulkDelete', { barcodes: list })
       toast.ok(`Удалено: ${d.count}`)
-      setListSel(new Set()); loadList(); loadReviewCounts()
+      setListSel(new Set()); loadList(); loadReviewCounts(); loadRevCats()
     } catch (e) { toast.err(e.message) }
   }
 
@@ -305,9 +314,24 @@ export default function Catalog({ onCounts, onReload }) {
     const list = [...listSel]
     if (!list.length) return
     try {
-      const d = await api('catalog/reviewOk', { barcodes: list })
+      const d = await api('catalog/reviewOk', { barcodes: list, review })
       toast.ok(`Проверено: ${d.count}`)
-      setListSel(new Set()); loadList(); loadReviewCounts()
+      setListSel(new Set()); loadList(); loadReviewCounts(); loadRevCats()
+    } catch (e) { toast.err(e.message) }
+  }
+  // Вся категория разом — после того как просмотрел её список глазами.
+  const reviewOkCategory = async () => {
+    const c = (revCats || []).find(x => x.category === revCat)
+    const label = revCat || 'без категории'
+    if (!await confirmDialog({
+      title: 'Вся категория проверена?',
+      message: `«${label}»: снять пометку «${review === 'any' ? 'на проверке' : review}» у ${c?.cnt ?? 'всех'} карточек. Карточки остаются на кассах как есть.`,
+      confirmText: 'Всё верно',
+    })) return
+    try {
+      const d = await api('catalog/reviewOk', { review, category: revCat })
+      toast.ok(`Проверено: ${d.count}`)
+      setListSel(new Set()); setRevCat(null); setPage(0); loadList(); loadReviewCounts(); loadRevCats()
     } catch (e) { toast.err(e.message) }
   }
   const unhide = async () => {
@@ -316,7 +340,7 @@ export default function Catalog({ onCounts, onReload }) {
     try {
       const d = await api('catalog/unhide', { barcodes: list })
       toast.ok(`Возвращено на кассы: ${d.count}`)
-      setListSel(new Set()); loadList(); loadReviewCounts()
+      setListSel(new Set()); loadList(); loadReviewCounts(); loadRevCats()
     } catch (e) { toast.err(e.message) }
   }
   const pickPage = (on) => setListSel(s => {
@@ -345,7 +369,7 @@ export default function Catalog({ onCounts, onReload }) {
             <option value="stale">каталог: сначала нетронутые</option>
           </select>
           {reviewCounts && (reviewCounts.any > 0 || reviewCounts.hidden > 0) && (
-            <select value={review} onChange={e => { setReview(e.target.value); setPage(0); setListSel(new Set()) }}
+            <select value={review} onChange={e => { setReview(e.target.value); setRevCat(null); setPage(0); setListSel(new Set()) }}
               style={{ maxWidth: 260 }}>
               <option value="">проверка: весь каталог</option>
               <option value="any">на проверке — все ({reviewCounts.any})</option>
@@ -356,7 +380,7 @@ export default function Catalog({ onCounts, onReload }) {
             </select>
           )}
           {(internalOnly || since || sort !== 'barcode' || review) && (
-            <button className="btn ghost sm" onClick={() => { setInternalOnly(false); setSince(''); setSort('barcode'); setReview(''); setPage(0); setPendPage(0) }}>
+            <button className="btn ghost sm" onClick={() => { setInternalOnly(false); setSince(''); setSort('barcode'); setReview(''); setRevCat(null); setPage(0); setPendPage(0) }}>
               Сбросить фильтр
             </button>
           )}
@@ -530,6 +554,32 @@ export default function Catalog({ onCounts, onReload }) {
           <button className="btn" onClick={() => setCatsMgr(true)}>Категории</button>
         </div>
 
+        {review && revCats && revCats.length > 0 && (
+          <div style={{ marginBottom: 12 }}>
+            <div className="muted2" style={{ marginBottom: 6 }}>
+              Разбирайте группами: откройте категорию, просмотрите список, и если всё верно —
+              одна кнопка на всю категорию.
+            </div>
+            <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+              <button className={'btn sm' + (revCat === null ? ' pri' : '')}
+                onClick={() => { setRevCat(null); setPage(0); setListSel(new Set()) }}>Все</button>
+              {revCats.map(c => (
+                <button key={c.category} className={'btn sm' + (revCat === c.category ? ' pri' : '')}
+                  onClick={() => { setRevCat(c.category); setPage(0); setListSel(new Set()) }}>
+                  {c.category || 'без категории'} · {c.cnt}
+                </button>
+              ))}
+            </div>
+            {revCat !== null && review !== 'hidden' && (
+              <div className="row" style={{ marginTop: 10 }}>
+                <button className="btn pri sm" onClick={reviewOkCategory}>
+                  ✓ Всё верно — вся «{revCat || 'без категории'}» ({(revCats.find(x => x.category === revCat) || {}).cnt ?? 0})
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
         {narrow && rows && rows.length > 0 && (
           <div className="row" style={{ marginBottom: 10 }}>
             <button className="btn sm" onClick={() => pickPage(!rows.every(r => listSel.has(r.barcode)))}>
@@ -632,12 +682,12 @@ export default function Catalog({ onCounts, onReload }) {
       </section>
 
       {edit && <EditModal {...edit} cats={cats} onClose={() => setEdit(null)}
-        onSaved={() => { setEdit(null); loadList(); loadPending(); loadCats(); loadReviewCounts() }} />}
+        onSaved={() => { setEdit(null); loadList(); loadPending(); loadCats(); loadReviewCounts(); loadRevCats() }} />}
       {catsMgr && <CategoriesModal onClose={() => setCatsMgr(false)}
-        onDone={() => { loadCats(); loadList(); loadPending() }} />}
+        onDone={() => { loadCats(); loadList(); loadPending(); loadRevCats() }} />}
       {bulkCat && <BulkCategory count={listSel.size} barcodes={[...listSel]} cats={cats}
         onClose={() => setBulkCat(false)}
-        onDone={() => { setBulkCat(false); setListSel(new Set()); loadList(); loadReviewCounts() }} />}
+        onDone={() => { setBulkCat(false); setListSel(new Set()); loadList(); loadReviewCounts(); loadRevCats() }} />}
     </>
   )
 }
