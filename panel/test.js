@@ -9,6 +9,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
+import { reviewFilter, REVIEW_REASONS } from './public/_worker.js'
 import { pointExpiresAt, window_, isoDay, groupAliases, invoiceItemCode, invoiceCodePairs, dupBarcodes, invoiceNameKey, oneDigitFixes, modelStats, modelCost, bareModel, anthropicCost, pushEvents, encryptPush, b64u, EXPIRE_SOON_DAYS } from './public/_worker.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -844,6 +845,14 @@ async function testAliasRoutes() {
   assert.strictEqual(noCodes.trusted, false, 'без кода одобрять нечего')
 
   console.log('маршруты словаря написаний: OK')
+
+  // Пометки «на проверку» в каталоге: фильтр строится только из известных
+  // причин — произвольный текст в адрес запроса к базе не попадает.
+  assert.strictEqual(reviewFilter(''), '', 'без фильтра — весь каталог')
+  assert.strictEqual(reviewFilter('any'), '&review=not.is.null', 'любая пометка')
+  assert.strictEqual(reviewFilter('x),or=(status.eq.pending'), '', 'неизвестная причина игнорируется')
+  assert.ok(reviewFilter(REVIEW_REASONS[0]).startsWith('&review=cs.'), 'одна причина — через «содержит»')
+  console.log('пометки на проверку: OK')
 }
 
 // Коды из уже распознанных накладных. Тут две опасности: привязать код,

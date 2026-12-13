@@ -126,6 +126,25 @@ export const TRUST_VENUES = 2
 // на продаже не найдёт.
 export const riskyAliasCode = (code) => /^2/.test(String(code || '')) || String(code || '').length === 14
 
+// Причины перепроверки одобренных карточек — те же строки, что пишет ревизия
+// в mon_barcodes.review (sql/mon_barcodes_review.sql).
+export const REVIEW_REASONS = [
+  'внутренний код 2…',
+  'категория проставлена автоматически',
+  'название-заглушка',
+  'слишком общее название',
+  'у кода разные названия',
+  'код с ошибкой',
+  'цена была штрихкодом — убрана',
+]
+// '' — без фильтра, 'any' — любая пометка, иначе — одна причина из списка.
+export function reviewFilter(review) {
+  if (!review) return ''
+  if (review === 'any') return '&review=not.is.null'
+  if (!REVIEW_REASONS.includes(review)) return ''
+  return '&review=cs.' + encodeURIComponent('{"' + review + '"}')
+}
+
 export function groupAliases(rows) {
   const by = new Map()
   for (const r of rows || []) {
@@ -1883,6 +1902,37 @@ export default {
           return json({ error: 'Не заданы секреты MONITOR_SUPABASE_URL / MONITOR_SUPABASE_SERVICE_ROLE_KEY' }, 500)
         }
 
+        // Перепроверка одобренных карточек (ревизия 13.12.2026). Карточка с
+        // пометкой review остаётся одобренной и уходит на кассы как раньше —
+        // пометка лишь говорит вендору «посмотри»: почему её стоит проверить.
+        if (pathname === '/api/catalog/reviewCounts') {
+          const out = {}
+          for (const reason of ['', ...REVIEW_REASONS]) {
+            const r = await sbFetch(`${db2.url}/rest/v1/mon_barcodes?select=barcode&status=eq.approved${reviewFilter(reason || 'any')}&limit=1`,
+              { headers: { ...db2.headers, Prefer: 'count=exact' } })
+            if (!r.ok) return json({ error: `Supabase: ${r.status} ${await r.text()}` }, 502)
+            out[reason || 'any'] = Number((r.headers.get('content-range') || '').split('/')[1]) || 0
+          }
+          return json({ counts: out })
+        }
+
+        // «Всё верно»: снять пометку у выбранных. Как и прочие массовые
+        // действия — по штрихкоду, во всех заведениях сразу.
+        if (pathname === '/api/catalog/reviewOk') {
+          const { barcodes } = await request.json()
+          const list = Array.isArray(barcodes) ? [...new Set(barcodes.map(b => String(b).trim()).filter(Boolean))] : []
+          if (!list.length) return json({ error: 'Не выбраны штрихкоды' }, 400)
+          if (list.length > 500) return json({ error: 'За раз не больше 500 штрихкодов' }, 400)
+          const inList = list.map(b => encodeURIComponent('"' + b.replace(/"/g, '') + '"')).join(',')
+          const patch = await sbFetch(`${db2.url}/rest/v1/mon_barcodes?barcode=in.(${inList})`, {
+            method: 'PATCH',
+            headers: { ...db2.headers, Prefer: 'return=minimal' },
+            body: JSON.stringify({ review: null })
+          })
+          if (!patch.ok) return json({ error: `Supabase: ${patch.status} ${await patch.text()}` }, 502)
+          return json({ ok: true, count: list.length })
+        }
+
         if (pathname === '/api/catalog/pending') {
           // Та же экономия, что у накладных: бейджу нужно число, а не двести
           // карточек товаров на каждое открытие панели.
@@ -1968,7 +2018,7 @@ export default {
         }
 
         if (pathname === '/api/catalog/list') {
-          const { q, page, internalOnly, since, sort } = await request.json()
+          const { q, page, internalOnly, since, sort, review } = await request.json()
           const term = String(q || '').trim()
           const per = 200
           const off = Math.max(0, Number(page) || 0) * per
@@ -1985,6 +2035,7 @@ export default {
           qs += sinceFilter(since)
           if (term) qs += `&or=(barcode.ilike.*${encodeURIComponent(term)}*,name.ilike.*${encodeURIComponent(term)}*)`
           if (internalOnly) qs += INTERNAL_FILTER
+          qs += reviewFilter(review)
           // count=estimated, а не exact: точный подсчёт по справочнику из сотен
           // тысяч строк — полный проход по таблице на КАЖДЫЙ ввод буквы в
           // поиске. Именно так запрос и повисал в «Pending». Оценки хватает:
@@ -2109,6 +2160,9 @@ export default {
             // 'pending' приходит только от кнопки «Отменить» после отклонения:
             // карточка возвращается ровно туда, откуда её убрали, — в очередь.
             status: status === 'pending' ? 'pending' : 'approved',
+            // Вендор открыл карточку и сохранил — значит, посмотрел её:
+            // пометка «на проверку» больше не нужна.
+            review: null,
             updated_at: new Date().toISOString()
           }
           const r = await sbFetch(`${db2.url}/rest/v1/mon_barcodes?on_conflict=venue_id,barcode`, {
