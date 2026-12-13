@@ -59,3 +59,8 @@ update public.mon_barcodes set price = null, review = array_append(coalesce(revi
 --    Список скрытых — public.mon_barcodes_hidden_20261213. Откат:
 --      update public.mon_barcodes b set status = 'approved' from public.mon_barcodes_hidden_20261213 h
 --       where h.venue_id = b.venue_id and h.barcode = b.barcode and b.status = 'hidden';
+
+-- 7. Всё остальное одобренное — на перепроверку (владелец: «все перепроверить»).
+--    Каталог почти целиком — база XUTD, одобренная задним числом одной командой
+--    при вводе модерации (monitor-schema.sql, «задним числом одобрить»).
+update public.mon_barcodes set review = array['одобрено без проверки'] where status = 'approved' and review is null;
