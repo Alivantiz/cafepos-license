@@ -5,10 +5,11 @@
 --
 -- Схема работы (см. panel/README.md, раздел «Обучаемое сопоставление»):
 --   строка накладной / ручной ввод
---     → mon_match_product(q): сперва точный алиас, иначе топ похожих (pg_trgm)
---     → человек или ИИ подтверждает выбор
---     → mon_learn_alias(raw_name, barcode): сопоставление запоминается,
---       в следующий раз та же строка матчится мгновенно и точно.
+--     → mon_match_product(q): сперва привязка из словаря накладных
+--       (mon_invoice_aliases — то, что вендор уже привязал в панели),
+--       иначе топ похожих (pg_trgm).
+-- Отдельный словарь mon_aliases и mon_learn_alias были вторым словарём для той
+-- же задачи, их так и не подключили; удалены 13.12.2026.
 
 -- Триграммный нечёткий поиск (встроен в Supabase)
 create extension if not exists pg_trgm;
@@ -22,36 +23,21 @@ as $$
   select trim(regexp_replace(replace(lower(coalesce(t, '')), 'ё', 'е'), '[^a-zа-я0-9]+', ' ', 'g'))
 $$;
 
--- Выученные сопоставления «грязное название → штрихкод карточки»
-create table if not exists public.mon_aliases (
-  norm_name    text primary key,     -- нормализованное написание из накладной
-  barcode      text not null,        -- на какую карточку mon_barcodes указывает
-  source       text,                 -- 'invoice' | 'manual' | 'panel'
-  confirmed_by text,                 -- venue_id кассы или 'panel-owner'
-  created_at   timestamptz not null default now()
-);
-create index if not exists mon_aliases_barcode_idx on public.mon_aliases (barcode);
-
-alter table public.mon_aliases enable row level security;
-do $$
-begin
-  if not exists (select 1 from pg_policies
-                 where schemaname = 'public' and tablename = 'mon_aliases'
-                   and policyname = 'aliases_read') then
-    create policy aliases_read on public.mon_aliases
-      for select to anon, authenticated using (true);
-  end if;
-end $$;
--- Запись в mon_aliases — только через mon_learn_alias (security definer),
--- прямых insert/update-политик для anon сознательно нет.
+-- Пустой второй словарь и его функция обучения — убраны (см. шапку).
+drop function if exists public.mon_learn_alias(text, text, text, text);
+drop table if exists public.mon_aliases;
 
 -- Индекс для нечёткого поиска по нормализованному названию карточек
 create index if not exists mon_barcodes_name_trgm_idx
   on public.mon_barcodes using gin (public.mon_norm_name(name) gin_trgm_ops);
 
 -- Подбор карточки по «грязному» названию.
--- Возвращает либо один точный алиас (score=1, match_kind='alias'),
--- либо топ похожих по триграммам (match_kind='fuzzy', score 0..1).
+-- 1) Привязка из словаря накладных (mon_invoice_aliases): название, которое
+--    вендор уже привязал к штрихкоду в панели, — сразу и точно (score=1,
+--    match_kind='alias'). Берём только однозначные привязки — то же правило,
+--    по которому кассы забирают словарь (mon_invoice_alias_pull).
+-- 2) Иначе топ похожих по триграммам (match_kind='fuzzy', score 0..1).
+-- Сравнение без пробелов: касса хранит raw_name_norm слитно.
 -- Вызов через PostgREST: POST /rest/v1/rpc/mon_match_product {"q":"мол 3.2 1л"}
 create or replace function public.mon_match_product(q text, max_results int default 5)
 returns table (
@@ -62,18 +48,24 @@ language plpgsql stable
 as $$
 declare
   nq text := public.mon_norm_name(q);
+  nk text := replace(public.mon_norm_name(q), ' ', '');
 begin
   if nq = '' then
     return;
   end if;
 
-  -- 1) выученный алиас — мгновенно и точно
+  -- 1) уже привязанное название из словаря накладных
   return query
-    select b.barcode::text, b.name::text, b.category::text, b.price::numeric, b.unit::text,
+    select a.barcode::text, coalesce(b.name, min(a.raw_name))::text, b.category::text, b.price::numeric, b.unit::text,
            'alias'::text, 1.0::real
-    from public.mon_aliases a
-    join public.mon_barcodes b on b.barcode = a.barcode and b.status = 'approved'
-    where a.norm_name = nq
+    from public.mon_invoice_aliases a
+    left join public.mon_barcodes b on b.barcode = a.barcode and b.status = 'approved'
+    where a.status = 'approved' and coalesce(a.barcode, '') <> ''
+      and replace(public.mon_norm_name(a.raw_name), ' ', '') = nk
+    group by a.barcode, b.name, b.category, b.price, b.unit
+    having (select count(distinct a2.barcode) from public.mon_invoice_aliases a2
+            where a2.status = 'approved' and coalesce(a2.barcode, '') <> ''
+              and replace(public.mon_norm_name(a2.raw_name), ' ', '') = nk) = 1
     limit 1;
   if found then
     return;
@@ -95,27 +87,3 @@ begin
     order by t.score desc
     limit greatest(1, least(coalesce(max_results, 5), 20));
 end $$;
-
--- Обучение: запомнить подтверждённое сопоставление. Upsert по норм. названию —
--- повторное подтверждение перезаписывает старый вариант (данные уточняются).
--- security definer: пишет в mon_aliases мимо RLS, «сырых» прав на таблицу
--- у касс нет. Вызов: POST /rest/v1/rpc/mon_learn_alias
---   {"raw_name":"Мол. 3,2 1л", "p_barcode":"4870001234567",
---    "p_source":"invoice", "p_by":"venue-1"}
-create or replace function public.mon_learn_alias(
-  raw_name text, p_barcode text, p_source text default 'invoice', p_by text default null
-)
-returns void
-language sql
-security definer
-set search_path = public
-as $$
-  insert into mon_aliases (norm_name, barcode, source, confirmed_by)
-  select mon_norm_name(raw_name), trim(p_barcode), coalesce(p_source, 'invoice'), p_by
-  where mon_norm_name(raw_name) <> '' and coalesce(trim(p_barcode), '') <> ''
-  on conflict (norm_name) do update
-    set barcode = excluded.barcode,
-        source = excluded.source,
-        confirmed_by = excluded.confirmed_by,
-        created_at = now();
-$$;
