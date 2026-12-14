@@ -1497,7 +1497,7 @@ async function testInvoiceCodes() {
 // расшифровав нечем: push-служба на кривое тело отвечает 201 и молча ничего
 // не показывает. Здесь тест играет за браузер — заводит свою пару ключей и
 // разбирает то, что отдал воркер.
-async function testPushCrypto() {
+async function testPushCrypto({ encryptPush, b64u }, label) {
   const ua = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits'])
   const uaPub = new Uint8Array(await crypto.subtle.exportKey('raw', ua.publicKey))
   const auth = crypto.getRandomValues(new Uint8Array(16))
@@ -1535,10 +1535,10 @@ async function testPushCrypto() {
   const enc = b64u.enc(new Uint8Array([251, 255, 190, 0]))
   assert.ok(!/[+/=]/.test(enc), 'base64url, а не обычный base64: ' + enc)
   assert.deepStrictEqual([...b64u.dec(enc)], [251, 255, 190, 0], 'обратный разбор')
-  console.log('шифрование push: OK')
+  console.log(`шифрование push (${label}): OK`)
 }
 
-function testPushEvents() {
+function testPushEvents({ pushEvents, EXPIRE_SOON_DAYS }, label) {
   const now = Date.parse('2026-08-21T10:00:00Z')
   const day = 86400000
   const lic = (o) => ({ id: 'L1', customer: 'Марал', revoked: false, hidden: false, ...o })
@@ -1603,7 +1603,26 @@ function testPushEvents() {
   const r = pushEvents({ requests: [{ machine_id: 'M1', shop: 'Гулдер', city_raw: 'Шиели' }] }, now)
   assert.strictEqual(r[0].key, 'req:M1')
   assert.ok(r[0].body.includes('Гулдер') && r[0].body.includes('Шиели'))
-  console.log('события для уведомлений: OK')
+  console.log(`события для уведомлений (${label}): OK`)
+}
+
+// Облачная копия pushEvents и шифрования (функция push-notify проекта
+// лицензий) лежит в репозитории кассы. Нашёлся рядом — гоняем на ней те же
+// проверки: копии обязаны вести себя одинаково, иначе после переезда телефон
+// владельца начнёт звонить не о том. Не нашёлся (CI этого репозитория) —
+// пропуск: там же у копии свой тест (tests/license-push-events.test.ts).
+async function cloudPushCopy() {
+  const rel = path.join('license-server', 'supabase', 'functions', '_shared')
+  const roots = [process.env.IMAG_DIR, path.join(__dirname, '..', '..', 'imag'), path.join(__dirname, '..', '..', '..', 'imag')]
+  const dir = roots.filter(Boolean).map(r => path.join(r, rel)).find(d => fs.existsSync(path.join(d, 'push-events.ts')))
+  if (!dir) return null
+  const esbuild = await import('esbuild')
+  const load = async (name) => {
+    const out = path.join(os.tmpdir(), `imag_cloud_${name}_${Date.now()}.mjs`)
+    await esbuild.build({ entryPoints: [path.join(dir, name + '.ts')], bundle: false, format: 'esm', outfile: out, logLevel: 'error' })
+    try { return await import(pathToFileURL(out).href) } finally { fs.unlinkSync(out) }
+  }
+  return { ...(await load('push-events')), ...(await load('webpush')), dir }
 }
 
 
@@ -1731,10 +1750,19 @@ async function testPayInfoRoute() {
     assert.strictEqual(none.status, 404, 'реквизитов нет — 404')
     assert.ok((await none.json()).error, 'с понятной ошибкой')
 
-    // Сохранение — под паролем.
-    let wrote = null
+    // Сохранение — под паролем. Пишется в два облака: mon_settings монитора
+    // (для /api/pay-info старых касс) и vendor_settings лицензий (оттуда
+    // status/trial отдают реквизиты новым кассам) — wrote/wroteLic.
+    let wrote = null, wroteLic = null, licFails = false
     global.fetch = async (url, init) => {
-      if (init?.method === 'POST') { wrote = { url: String(url), body: JSON.parse(init.body) }; return new Response(null, { status: 201 }) }
+      if (init?.method === 'POST') {
+        const w = { url: String(url), body: JSON.parse(init.body) }
+        if (w.url.startsWith('https://db.test/')) {
+          wroteLic = w
+          if (licFails) return new Response('{"code":"PGRST205","message":"Could not find the table public.vendor_settings"}', { status: 404 })
+        } else wrote = w
+        return new Response(null, { status: 201 })
+      }
       return new Response('[]', { status: 200 })
     }
     assert.strictEqual((await post(good, null)).status, 401, 'без пароля сохранить нельзя')
@@ -1760,6 +1788,7 @@ async function testPayInfoRoute() {
       assert.ok(/[а-я]/i.test((await r.json()).error), `${what} — ошибка по-русски`)
     }
     assert.strictEqual(wrote, null, 'ни одна кривая форма до базы не дошла')
+    assert.strictEqual(wroteLic, null, 'и до облака лицензий тоже')
 
     // Чистая форма: телефон без мусора, WhatsApp по умолчанию = телефон, лишнее отброшено.
     const ok = await post({ ...good, extra: 'мусор' })
@@ -1769,7 +1798,19 @@ async function testPayInfoRoute() {
     assert.deepStrictEqual(wrote.body[0].value, {
       price: 8000, kaspi_qr_url: QR, phone: '77064060303', whatsapp: '77064060303', holder: 'Руслан И.', note: null,
     }, 'в базу — только проверенные поля')
-    assert.strictEqual((await ok.json()).info.whatsapp, '77064060303')
+    const okBody = await ok.json()
+    assert.strictEqual(okBody.info.whatsapp, '77064060303')
+    assert.strictEqual(okBody.warning, undefined, 'оба облака приняли — без предупреждения')
+    assert.ok(wroteLic.url.includes('/rest/v1/vendor_settings?on_conflict=key'), 'та же запись — в облако лицензий')
+    assert.deepStrictEqual(wroteLic.body, wrote.body, 'в облако лицензий — ровно то же, что в монитор')
+
+    // Облако лицензий без таблицы (SQL не выполнен): сохранение для старых
+    // касс не отменяется, но владелец видит, что новые кассы его не получат.
+    licFails = true
+    const half = await post(good)
+    assert.strictEqual(half.status, 200, 'mon_settings записан — сохранение состоялось')
+    assert.ok(/vendor_settings/.test((await half.json()).warning), 'предупреждение называет, чего не хватает')
+    licFails = false
 
     // Пустая ссылка допустима: тогда касса просто предлагает перевод по номеру.
     assert.strictEqual((await post({ ...good, kaspi_qr_url: '' })).status, 200, 'без QR тоже можно')
@@ -2315,10 +2356,15 @@ try {
   await testAppVersion()
   await testInvoiceCodes()
   await testTrialsMerge()
-  await testPushCrypto()
+  await testPushCrypto({ encryptPush, b64u }, 'панель')
   await testPushCheckRoute()
   await testPayInfoRoute()
-  testPushEvents()
+  testPushEvents({ pushEvents, EXPIRE_SOON_DAYS }, 'панель')
+  const cloud = await cloudPushCopy()
+  if (cloud) {
+    testPushEvents(cloud, 'облако, ' + cloud.dir)
+    await testPushCrypto(cloud, 'облако')
+  } else console.log('облачная копия push (репозиторий кассы) рядом не найдена — пропуск')
   testUsageWindows()
   await testViewsRender()
   await testSummaryReasons()

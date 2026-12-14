@@ -1,7 +1,9 @@
 // «Оплата лицензии»: цена, Kaspi QR и контакты, которые касса показывает на
 // экране активации. Раньше всё это было прошито в коде кассы — смена QR или
 // цены означала новый релиз и месяцы старых реквизитов у тех, кто не обновился.
-// Касса забирает это без пароля (GET /api/pay-info), сохраняет панель (POST).
+// Сохраняет панель (POST) — в mon_settings монитора и в vendor_settings облака
+// лицензий. Кассы новых версий получают реквизиты от облака лицензий (ответ
+// status/trial), старые — без пароля здесь же (GET /api/pay-info).
 import { useEffect, useState } from 'react'
 import QRCode from 'qrcode'
 import { api, money, fmtDate } from '../api'
@@ -71,7 +73,10 @@ export default function PayInfo() {
     try {
       const r = await api('pay-info', { ...f, price: Number(f.price) })
       setSaved(r.info)
-      toast.ok('Сохранено — кассы подхватят в течение нескольких минут')
+      // Старые кассы уже видят новое, а облако лицензий не приняло — новые
+      // кассы останутся на прежних реквизитах, пока не пересохранить.
+      if (r.warning) toast.err('Сохранено для старых касс. ' + r.warning)
+      else toast.ok('Сохранено — кассы подхватят при следующей проверке лицензии')
     } catch (e) { setErr(e.message); toast.err(e.message) } finally { setBusy(false) }
   }
 

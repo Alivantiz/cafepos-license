@@ -618,6 +618,11 @@ export function window_(days) {
 // Web Push сделан руками, без библиотек: в «Advanced mode» Pages воркер —
 // один файл без сборщика, npm-зависимость сюда просто не попадёт. Всё, что
 // нужно (ECDSA, ECDH, HKDF, AES-GCM), есть в Web Crypto.
+//
+// С 14.12.2026 сами уведомления шлёт облачная функция push-notify проекта
+// лицензий (копия шифрования — _shared/webpush.ts репозитория кассы) теми же
+// ключами VAPID из push_state. Здесь остаются подписка телефона, тестовый
+// push и ручная проверка /api/push/check.
 
 export const b64u = {
   enc: (buf) => {
@@ -768,6 +773,11 @@ async function patchRenewed(db, filter, patch) {
 
 // О чём вообще стоит будить телефон. Всё остальное (каталог, накладные,
 // названия) — работа в очереди, она подождёт до утра.
+//
+// Копия этих правил (SOS_TEXT, pushEvents) живёт в облаке лицензий —
+// license-server/supabase/functions/_shared/push-events.ts репозитория кассы:
+// уведомления с 14.12.2026 шлёт функция push-notify, а не панель. Правишь
+// здесь — правь там один в один; test.js гоняет одни проверки на обеих копиях.
 export const EXPIRE_SOON_DAYS = 3
 
 // Что касса сообщила в SOS — по-русски. Кончившийся срок — не поломка, а
@@ -871,9 +881,10 @@ export default {
       return res
     }
 
-    // Автопинг (GitHub Actions, раз в день): лёгкий запрос в оба Supabase-проекта,
-    // чтобы бесплатные проекты не заснули после 7 дней без активности. Доступен
-    // без пароля — наружу уходят только булевы статусы, данных в ответе нет.
+    // Ручная проверка «оба Supabase-проекта живы»: лёгкий запрос в каждый.
+    // Автопинг (imag-keepalive и GitHub Actions) с 14.12.2026 ходит в Supabase
+    // напрямую, без панели — панель закрыта Cloudflare Access. Доступен без
+    // пароля — наружу уходят только булевы статусы, данных в ответе нет.
     if (pathname === '/api/keepalive') {
       const ping = async (p) => {
         if (!p.url) return false
@@ -886,8 +897,11 @@ export default {
       return json({ ok: licenses && monitor, licenses, monitor }, licenses && monitor ? 200 : 502)
     }
 
-    // Проверка событий: дёргает cron-воркер (imag-keepalive) раз в четверть
-    // часа. Пароля не просит — как и /api/keepalive: данных наружу не отдаёт,
+    // Проверка событий — ручная. С 14.12.2026 ту же проверку делает облачная
+    // функция push-notify проекта лицензий (её зовут pay-claim,
+    // request-activation, status и pg_cron раз в 15 минут; логика событий —
+    // копия pushEvents выше, правится в обоих местах). Снаружи сюда больше
+    // никто не ходит. Пароля не просит — данных наружу не отдаёт,
     // а разослать одно и то же дважды не может: ключ события пишется в
     // push_state с resolution=ignore-duplicates, и повторный вызов получает
     // в ответ пустой список «новых».
@@ -911,7 +925,6 @@ export default {
           get(`licenses?select=${LIC},last_sos,last_sos_at&last_sos_at=gte.${since}&limit=200`),
           get('activation_requests?select=machine_id,shop,city_raw&status=eq.pending&limit=100'),
           // «Я оплатил» с кассы; колонки может ещё не быть — так же пусто.
-          // Эту проверку функция pay-claim дёргает сразу после нажатия.
           get(`licenses?select=${LIC},paid_claim_at&paid_claim_at=gte.${since}&limit=200`),
         ])
         // Одна касса может попасть в несколько списков — иначе pushEvents
@@ -1005,7 +1018,29 @@ export default {
           }
           return json({ error: `Supabase: ${up.status} ${text}` }, 502)
         }
-        return json({ ok: true, info: publicPayInfo({ value: c.value, updated_at }) })
+        // Та же запись — в облако лицензий (vendor_settings): оттуда функции
+        // status и trial отдают реквизиты кассам, и кассам новых версий
+        // панель не нужна — её можно закрыть Cloudflare Access. mon_settings
+        // выше остаётся для /api/pay-info старых касс. Не записалось (SQL
+        // не выполнен) — сохранение не отменяем, но говорим прямо: новые
+        // кассы увидят прежние реквизиты, пока не пересохранить.
+        let warning
+        try {
+          const lic = await sbFetch(`${db.url}/rest/v1/vendor_settings?on_conflict=key`, {
+            method: 'POST',
+            headers: { ...db.headers, Prefer: 'resolution=merge-duplicates,return=minimal' },
+            body: JSON.stringify([{ key: PAY_KEY, value: c.value, updated_at }]),
+          })
+          if (!lic.ok) {
+            const text = await lic.text()
+            warning = /does not exist|PGRST205|42P01/.test(text)
+              ? 'В облаке лицензий нет таблицы vendor_settings (SQL из license-server/supabase/schema.sql не выполнен) — новые кассы пока берут реквизиты у панели'
+              : `Облако лицензий не приняло реквизиты: ${lic.status} ${text.slice(0, 200)}`
+          }
+        } catch {
+          warning = 'Облако лицензий не ответило — пересохраните позже'
+        }
+        return json({ ok: true, info: publicPayInfo({ value: c.value, updated_at }), ...(warning ? { warning } : {}) })
       }
 
       // --- Клиенты: лицензии/триалы, склеенные с дневными итогами ------------
