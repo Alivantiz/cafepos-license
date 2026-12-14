@@ -1,20 +1,60 @@
-// Карточка клиента — то, чего в панели не было вообще: всё про одно заведение
-// на одной странице. Раньше владелец видел строку таблицы и кнопку «Продлить»,
-// а на вопрос «как у них дела» ответа не было нигде.
+// Карточка клиента — всё про одно заведение на одной странице. Главное
+// действие («Продлить») и звонок — сразу под именем: раньше до «Продлить»
+// было ~1650px прокрутки мимо журнала кассы, команд и плиток. Редкое и
+// опасное — в «⋯», обслуживание кассы и прочее — свёрнутыми разделами.
 import { useState } from 'react'
 import { api, useApi, fmtDate, daysLeft, daysAgo, money, agoText, agoFine, plural, paidClaim, hhmm } from '../api'
-import { Tile, Chart, Tag, Modal, toast, confirmDialog, calendar, CopyBtn } from '../ui'
+import { Chart, Tag, Modal, toast, confirmDialog, calendar, CopyBtn, ActionMenu, Icon, Seg, TopSlot, telHref } from '../ui'
 
-export default function ClientCard({ c, kaspiPhone, cities, onBack, onChanged, onIssueFor, missingCols, points = [], licenses = [] }) {
+// Касса сообщила о беде и с тех пор не выходила на связь. «Связь» ставит
+// только ЗДОРОВЫЙ звонок: у сломанной нет id лицензии, и облако выходит
+// раньше этой отметки. Связь новее SOS — беда позади.
+export const sosActive = (c, days = 7) => !!(c?.last_sos && c.last_sos_at
+  && daysAgo(c.last_sos_at) != null && daysAgo(c.last_sos_at) <= days
+  && !(c.last_seen_at && new Date(c.last_seen_at) > new Date(c.last_sos_at)))
+
+/** Метка срока: «до 19.12.2026 · 5 дней», «истекла», «бессрочная». */
+export function expiryWhy(c) {
+  if (c.kind === 'trial') return { tone: 'warn', text: 'пробная установка' }
+  if (c.revoked) return { tone: 'bad', text: 'отозвана' }
+  const left = daysLeft(c.expires_at)
+  if (left === null) return { tone: 'ok', text: 'бессрочная' }
+  if (left <= 0) return { tone: 'bad', text: `истекла ${fmtDate(c.expires_at)}` }
+  return { tone: left <= 14 ? 'warn' : 'ok', text: `до ${fmtDate(c.expires_at)} · ${left} ${plural(left, ['день', 'дня', 'дней'])}` }
+}
+
+/** Раздел карточки, свёрнутый в одну строку с сутью. */
+function Fold({ title, sub, open, children }) {
+  return (
+    <details className="fold" open={open}>
+      <summary>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontWeight: 600, fontSize: 15 }}>{title}</div>
+          {sub && <div className="muted2" style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{sub}</div>}
+        </div>
+        <span className="chev">{Icon.chevDown}</span>
+      </summary>
+      <div className="fold-body">{children}</div>
+    </details>
+  )
+}
+
+/**
+ * side — карточка открыта справа от списка (компьютер): закрывается
+ * крестиком. Иначе она занимает экран, и «‹ Клиенты» стоит в шапке.
+ */
+export default function ClientCard({ c, kaspiPhone, cities, onBack, onChanged, onIssueFor, missingCols, points = [], licenses = [], side }) {
   const [renew, setRenew] = useState(false)
   const [edit, setEdit] = useState(false)
   const [snooze, setSnooze] = useState(false)
+  const [menu, setMenu] = useState(false)
   const [notes, setNotes] = useState(c.notes || '')
   const [busy, setBusy] = useState(false)
   // Календарь, а не порядок точек: дни без продаж в данных отсутствуют,
   // и без раскладки провал «неделю не работали» на графике не виден.
   const days = calendar(c.days, 30)
   const trial = c.kind === 'trial'
+  const name = c.customer || c.shop || c.machine_id || c.subject
 
   const save = async () => {
     setBusy(true)
@@ -22,8 +62,7 @@ export default function ClientCard({ c, kaspiPhone, cities, onBack, onChanged, o
     catch (e) { toast.err(e.message) } finally { setBusy(false) }
   }
   const setRevoked = async (flag) => {
-    // Отзыв ломает работу клиента мгновенно, а кнопка стоит рядом с «Продлить».
-    // Промах в восемь пикселей стоил бы звонка от клиента.
+    // Отзыв ломает работу клиента мгновенно. Промах стоил бы звонка от клиента.
     if (flag && !await confirmDialog({
       title: 'Отозвать лицензию',
       message: `Касса у «${c.customer}» перестанет работать сразу после следующей проверки.`,
@@ -80,195 +119,225 @@ export default function ClientCard({ c, kaspiPhone, cities, onBack, onChanged, o
     onBack()
   }
 
-  // Отложенный клиент остаётся в списках и в цифрах — он лишь не попадает в
-  // «требует внимания сегодня» до этой даты.
+  // Отложенный клиент остаётся в списках и в цифрах — это пометка «позвонил,
+  // договорились», до даты он не напоминает о себе.
   const snoozedTill = c.snoozed_until && c.snoozed_until > new Date().toISOString().slice(0, 10)
     ? c.snoozed_until : null
   const unsnooze = async () => {
     setBusy(true)
-    try { await api('edit', { id: c.id, snoozed_until: null }); toast.ok('Вернули во «внимание»'); onChanged() }
+    try { await api('edit', { id: c.id, snoozed_until: null }); toast.ok('Отсрочка снята'); onChanged() }
     catch (e) { toast.err(e.message) } finally { setBusy(false) }
   }
 
-  const left = daysLeft(c.expires_at)
   const paidAt = trial ? null : paidClaim(c)
   const grow = c.prevRevenue7 > 0 ? Math.round((c.revenue7 - c.prevRevenue7) / c.prevRevenue7 * 100) : null
+  const why = expiryWhy(c)
+  const sos = sosActive(c)
+  const max = Math.max(0, ...days.map(d => d.revenue))
+  const renewals = c.renewals || []
+  const paidTotal = renewals.reduce((s, r) => s + (r.amount || 0), 0)
+  const point = points.find(p => p.id === c.point_id) || null
+  const logPending = c.log_requested_at && (!c.last_log_at || new Date(c.last_log_at) < new Date(c.log_requested_at))
+  const cmdPending = c.cmd_requested_at && (!c.cmd_done_at || new Date(c.cmd_done_at) < new Date(c.cmd_requested_at))
+
+  const menuItems = [
+    snoozedTill
+      ? { label: 'Снять отсрочку', hint: `до ${fmtDate(snoozedTill)}`, icon: Icon.clock, onClick: unsnooze }
+      : { label: 'Отложить', hint: 'не напоминать до…', icon: Icon.clock, onClick: () => setSnooze(true) },
+    { label: c.hidden ? 'Вернуть в список' : 'Скрыть из списков', hint: c.hidden ? '' : 'тестовая касса', icon: Icon.eyeOff, onClick: () => setHidden(!c.hidden) },
+    c.machine_id && { label: 'Перенести на новый компьютер', icon: Icon.monitor, onClick: unbind },
+    { label: 'Изменить имя, телефон, город', icon: Icon.pencil, onClick: () => setEdit(true) },
+    c.revoked
+      ? { label: 'Вернуть доступ', icon: Icon.check, onClick: () => setRevoked(false) }
+      : { label: 'Отозвать лицензию', icon: Icon.ban, bad: true, onClick: () => setRevoked(true) },
+  ].filter(Boolean)
 
   return (
     <>
-      <div className="row" style={{ marginBottom: 16 }}>
-        <button className="btn ghost" onClick={leave}>← Назад</button>
-        <h1 style={{ marginLeft: 4 }}>{c.customer || c.shop || c.machine_id || c.subject}</h1>
-        {trial ? <Tag tone="warn">пробная установка</Tag>
-          : c.revoked ? <Tag tone="bad">отозвана</Tag>
-            : left !== null && left <= 0 ? <Tag tone="bad">истекла</Tag>
-              : <Tag tone="ok">{left === null ? 'бессрочная' : `до ${fmtDate(c.expires_at)}`}</Tag>}
-        {c.hidden && <Tag>скрыта из сводки</Tag>}
-        {snoozedTill && <Tag>отложен до {fmtDate(snoozedTill)}</Tag>}
-        {/* Телефон рядом с именем: сводка говорит «эта касса молчит, позвони» —
-            значит звонить надо отсюда, а не искать контакт в заметке. */}
-        {c.city && <span className="tag">{c.city}</span>}
-        {c.contact && <a className="tag" href={`tel:${String(c.contact).replace(/[^\d+]/g, '')}`}>{c.contact}</a>}
-        {!trial && <button className="btn ghost sm spacer" onClick={() => setEdit(true)}>Изменить</button>}
+      {!side && <TopSlot><button className="topback" onClick={leave}>{Icon.back}Клиенты</button></TopSlot>}
+      <div style={{ margin: '2px 2px 12px' }}>
+        <div className="row" style={{ flexWrap: 'nowrap', alignItems: 'flex-start' }}>
+          <h1 style={{ flex: 1, minWidth: 0, fontSize: 22, overflowWrap: 'anywhere' }}>{name}</h1>
+          {side && <button className="btn ghost sm" onClick={leave} aria-label="Закрыть карточку" title="Закрыть">✕</button>}
+        </div>
+        {/* Телефон под именем: звонить надо отсюда, а не искать контакт в заметке. */}
+        {c.contact && <a href={telHref(c.contact)} style={{ fontSize: 15, textDecoration: 'none' }}>{c.contact}</a>}
+        <div className="row" style={{ gap: 6, marginTop: 8 }}>
+          <span className={'why ' + why.tone}>{why.text}</span>
+          {/* Цена одного продления, а не «в месяц»: кто-то платит за месяц,
+              кто-то за год — приводить к общему периоду значит гадать. */}
+          {!trial && (c.price ? <span className="why mut">{money(c.price)} / продление</span>
+            : <span className="why mut">цена не указана</span>)}
+          {c.city && <span className="why mut">{c.city}</span>}
+          {c.hidden && <span className="why mut">скрыта из сводки</span>}
+          {snoozedTill && <span className="why mut">отложен до {fmtDate(snoozedTill)}</span>}
+        </div>
       </div>
 
+      <div className="row" style={{ gap: 8, flexWrap: 'nowrap', marginBottom: 14 }}>
+        {/* Горячий триал — главный повод действовать: лицензию выпускаем
+            прямо отсюда, сразу на его компьютер. */}
+        {trial
+          ? <button className="pill pri grow big" onClick={() => onIssueFor?.(c)}>Выпустить лицензию</button>
+          : <button className="pill pri grow big" onClick={() => setRenew(true)}>Продлить</button>}
+        {c.contact && <a className="ib" href={telHref(c.contact)} aria-label={'Позвонить ' + c.contact} title="Позвонить">{Icon.phone}</a>}
+        {!trial && c.id && <button className="ib" aria-label="Ещё действия" title="Ещё" onClick={() => setMenu(true)}>{Icon.more}</button>}
+      </div>
+
+      {/* Клиент перевёл деньги и нажал на кассе «Я оплатил» — касса стоит и
+          ждёт. «Продлить» — тот же лист, что у кнопки выше. */}
+      {paidAt && (
+        <div className="plate warn" style={{ marginBottom: 14 }}>
+          <div className="row" style={{ flexWrap: 'nowrap' }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <b>{`Оплатил(а) в ${hhmm(paidAt)} — проверьте Kaspi`}</b>
+              <div style={{ marginTop: 4, color: 'var(--mut)' }}>
+                {daysAgo(paidAt) > 0 ? `${fmtDate(paidAt)} · ` : ''}клиент нажал на кассе «Я оплатил». Касса откроется сама: в первые 10 минут после нажатия — за полминуты, позже — до 15 минут.
+              </div>
+            </div>
+            <button className="pill pri" onClick={() => setRenew(true)}>Продлить</button>
+          </div>
+        </div>
+      )}
+
       {!c.telemetry && (
-        <div className="card" style={{ marginBottom: 16, borderColor: 'var(--warn)' }}>
-          <b>Данных о работе нет.</b>{' '}
-          <span className="muted">Касса ещё не обновилась до версии, которая отправляет итоги дня.
-            Лицензия и связь при этом видны — они приходят по старому каналу.</span>
+        <div className="plate mut" style={{ marginBottom: 14 }}>
+          <b style={{ color: 'var(--fg)' }}>Данных о работе нет.</b>{' '}
+          Касса ещё не обновилась до версии, которая отправляет итоги дня.
+          Лицензия и связь при этом видны — они приходят по старому каналу.
         </div>
       )}
 
       {/* SOS: касса сама сообщила, что заблокирована или на отсрочке. Свежее
-          недели — тревога; старое не показываем: раз связь идёт и статуса
-          нового нет, проблема решена. Журнал — не автоматом, а по кнопке:
-          если он не пришёл за 15–20 минут, у кассы нет интернета, и это само
-          по себе диагноз. */}
+          недели — тревога; если с тех пор вышла на связь — беда позади, и
+          красным кричать не о чем: к вечно красному привыкают. */}
       {c.last_sos && daysAgo(c.last_sos_at) != null && daysAgo(c.last_sos_at) <= 7 && (() => {
-        // Вылечилась ли касса. «Связь» ставит только ЗДОРОВЫЙ звонок: у
-        // сломанной нет id лицензии, и облако выходит раньше этой отметки. Если
-        // связь новее SOS — беда позади, и красным кричать больше не о чем.
-        // Раньше метка не гасла, и починенный клиент неделю висел красным;
-        // к вечно красному быстро привыкают и перестают его читать.
-        const fixed = c.last_seen_at && new Date(c.last_seen_at) > new Date(c.last_sos_at)
         const what = c.last_sos.grace
           ? `${c.last_sos.grace} (дорабатывала смену по отсрочке)` : c.last_sos.status
-        if (fixed) {
+        if (!sos) {
           return (
-            <div className="muted2" style={{ marginBottom: 16 }}>
+            <div className="muted2" style={{ marginBottom: 14 }}>
               Касса сообщала о проблеме {agoText(c.last_sos_at)} (статус {what},
               версия {c.last_sos.app || '—'}) — с тех пор вышла на связь и работает.
             </div>
           )
         }
         return (
-          <div className="card" style={{ borderColor: 'var(--bad)', marginBottom: 16 }}>
-            <b style={{ color: 'var(--bad)' }}>Касса сообщала о проблеме</b>{' '}
-            <span className="muted2">{agoText(c.last_sos_at)} · версия {c.last_sos.app || '—'}</span>
-            <div className="muted2" style={{ marginTop: 4 }}>статус: <b>{what}</b></div>
+          <div className="plate bad" style={{ marginBottom: 14 }}>
+            <b>Касса сообщала о проблеме</b>{' '}
+            <span style={{ color: 'var(--mut)' }}>{agoText(c.last_sos_at)} · версия {c.last_sos.app || '—'}</span>
+            <div style={{ marginTop: 4, color: 'var(--mut)' }}>статус: <b>{what}</b> · журнал и перезапуск — в «Обслуживании кассы» ниже</div>
           </div>
         )
       })()}
 
-      {/* Клиент перевёл деньги и нажал на кассе «Я оплатил» — касса стоит и
-          ждёт. Продлить — то же окно, что у кнопки ниже: своей логики
-          продления здесь нет. */}
-      {paidAt && (
-        <div className="card" style={{ borderColor: 'var(--warn)', marginBottom: 16 }}>
-          <div className="row">
-            <div>
-              <b>{`Оплатил(а) в ${hhmm(paidAt)} — проверьте Kaspi`}</b>
-              <div className="muted2" style={{ marginTop: 4 }}>
-                {daysAgo(paidAt) > 0 ? `${fmtDate(paidAt)} · ` : ''}клиент нажал на кассе «Я оплатил». Касса откроется сама: в первые 10 минут после нажатия — за полминуты, позже — до 15 минут.
-              </div>
-            </div>
-            <button className="btn pri spacer" onClick={() => setRenew(true)}>Продлить</button>
+      <div className="list" style={{ marginBottom: 12 }}>
+        <div className="stats">
+          <div>
+            <div className="l">Выручка 7 дней</div>
+            <div className="n">{money(c.revenue7 || 0)}</div>
+            <div className="h" style={grow !== null ? { color: grow >= 0 ? 'var(--ok)' : 'var(--bad)' } : undefined}>
+              {grow !== null ? `${grow >= 0 ? '▲' : '▼'} ${Math.abs(grow)}% к прошлой` : 'сравнить не с чем'}</div>
+          </div>
+          <div>
+            <div className="l">Последняя продажа</div>
+            <div className="n" style={(daysAgo(c.last_sale_at) ?? 99) >= 3 ? { color: 'var(--bad)' } : undefined}>
+              {agoText(c.last_sale_at, c.telemetry ? 'продаж не было' : 'связи не было')}</div>
+            <div className="h">{c.last_sale_at ? new Date(c.last_sale_at).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })
+              : c.usage_at ? `итоги от кассы: ${agoText(c.usage_at)}` : 'касса ещё не отчитывалась'}</div>
+          </div>
+          <div>
+            <div className="l">Средний чек</div>
+            <div className="n">{c.avgCheck ? money(c.avgCheck) : '—'}</div>
+            <div className="h">за 30 дней · {(c.receipts30 || 0).toLocaleString('ru-RU')} {plural(c.receipts30 || 0, ['чек', 'чека', 'чеков'])}</div>
+          </div>
+          <div>
+            <div className="l">Связь</div>
+            <div className="n">{agoFine(c.last_seen_at).replace(' назад', '')}</div>
+            <div className="h">{c.app_version ? 'версия ' + c.app_version : 'версия неизвестна'}</div>
           </div>
         </div>
-      )}
-
-      {c.kind !== 'trial' && c.id && <LogRequest c={c} onDone={onChanged} missingCols={missingCols} />}
-      {c.kind !== 'trial' && c.id && <CmdPanel c={c} onDone={onChanged} missingCols={missingCols} />}
-
-      <div className="grid tiles" style={{ marginBottom: 16 }}>
-        <Tile label="Выручка за 7 дней" value={money(c.revenue7 || 0)}
-          hint={grow !== null ? `${grow >= 0 ? '+' : ''}${grow}% к прошлой неделе` : 'сравнить не с чем'}
-          tone={grow !== null && grow < -30 ? 'bad' : undefined} />
-        <Tile label="Выручка за 30 дней" value={money(c.revenue30 || 0)}
-          hint={`${c.receipts30 || 0} чеков`} />
-        <Tile label="Средний чек" value={c.avgCheck ? money(c.avgCheck) : '—'} hint="за 30 дней" />
-        <Tile label="Последняя продажа"
-          value={agoText(c.last_sale_at, c.telemetry ? 'продаж не было' : 'связи не было')}
-          tone={(daysAgo(c.last_sale_at) ?? 99) >= 3 ? 'bad' : undefined}
-          hint={c.last_sale_at ? fmtDate(c.last_sale_at)
-            : c.usage_at ? `итоги от кассы: ${agoText(c.usage_at)}`
-              : 'касса ещё не отчитывалась'} />
-        <Tile label="Касс / точек" value={`${c.registers ?? '—'} / ${c.locations ?? '—'}`}
-          hint={c.app_version ? 'версия ' + c.app_version : ''} />
       </div>
 
-      <div className="card" style={{ marginBottom: 16 }}>
-        <div className="row" style={{ marginBottom: 10 }}>
-          <b>Выручка по дням</b><span className="muted2">последние 30 дней</span>
-        </div>
-        <Chart days={days} />
-      </div>
+      <div className="list">
+        <Fold title="Выручка по дням" sub={`30 дней · ${c.revenue30 ? 'всего ' + money(c.revenue30) + ' · ' : ''}максимум ${money(max)}`}>
+          <Chart days={days} />
+        </Fold>
 
-      <div className="grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))' }}>
-        <div className="card">
-          <b>Лицензия</b>
-          <dl style={{ margin: '10px 0 0', display: 'grid', gridTemplateColumns: 'auto 1fr', gap: '7px 14px' }}>
-            <dt className="muted2">Код</dt>
+        <Fold title="Лицензия" sub={trial
+          ? `проба с ${fmtDate(c.started_at)} · связь ${agoFine(c.last_seen_at)}`
+          : [`код ${c.subject}`, `${c.terminals ?? 1} ${plural(c.terminals ?? 1, ['терминал', 'терминала', 'терминалов'])}`, `с ${fmtDate(c.created_at)}`].join(' · ')}>
+          <dl className="kv">
             {/* Значок, а не слово «копировать»: рядом с длинным кодом оно не
                 помещалось в строку и уносило кнопку на следующую. */}
-            <dd style={{ margin: 0, fontFamily: 'ui-monospace, monospace', fontSize: 12, wordBreak: 'break-all' }}>
-              {c.subject}{' '}
-              <CopyBtn text={c.subject} title="Скопировать код" />
-            </dd>
+            <dt>Код</dt>
+            <dd className="mono" style={{ fontSize: 13 }}>{c.subject} <CopyBtn text={c.subject} title="Скопировать код" /></dd>
             {/* У пробы код и «компьютер» — одно и то же, а терминалы и дата
-                выпуска лицензии смысла не имеют: показывать их незачем. */}
+                выпуска лицензии смысла не имеют. */}
             {!trial && <>
-              <dt className="muted2">Компьютер</dt>
-              <dd style={{ margin: 0, fontFamily: 'ui-monospace, monospace', fontSize: 12 }}>
+              <dt>Компьютер</dt>
+              <dd className="mono" style={{ fontSize: 13 }}>
                 {c.machine_id || 'не привязана'}
                 {c.machine_id && <> <CopyBtn text={c.machine_id} title="Скопировать код компьютера" /></>}</dd>
-              <dt className="muted2">Терминалов</dt><dd style={{ margin: 0 }}>{c.terminals ?? 1}</dd>
-              <dt className="muted2">Телефонов и планшетов</dt><dd style={{ margin: 0 }}>{c.phones ?? 1}{c.point_id ? ' на точку' : ''}</dd>
-              <dt className="muted2">Цена продления</dt>
-              <dd style={{ margin: 0 }}>{c.price ? money(c.price) : <span className="muted2">не указана</span>}</dd>
-              <dt className="muted2">Заведена</dt><dd style={{ margin: 0 }}>{fmtDate(c.created_at)}</dd>
+              <dt>Терминалов</dt><dd>{c.terminals ?? 1}</dd>
+              <dt>Телефонов и планшетов</dt><dd>{c.phones ?? 1}{c.point_id ? ' на точку' : ''}</dd>
+              <dt>Цена продления</dt>
+              <dd>{c.price ? money(c.price) : <span className="muted2">не указана</span>}</dd>
+              <dt>Заведена</dt><dd>{fmtDate(c.created_at)}</dd>
+              <dt>Касс / точек</dt><dd>{c.registers ?? '—'} / {c.locations ?? '—'}</dd>
             </>}
-            <dt className="muted2">Связь</dt><dd style={{ margin: 0 }}>{agoFine(c.last_seen_at)}</dd>
-            {trial && <><dt className="muted2">Проба с</dt><dd style={{ margin: 0 }}>{fmtDate(c.started_at)}</dd></>}
+            <dt>Связь</dt><dd>{agoFine(c.last_seen_at)}</dd>
+            {trial && <><dt>Проба с</dt><dd>{fmtDate(c.started_at)}</dd></>}
           </dl>
-          {/* Горячий триал — главный повод действовать, а действия из карточки
-              не было: приходилось идти в «Клиенты» и копировать код компьютера
-              из другой вкладки. */}
-          {trial && (
-            <div className="row" style={{ marginTop: 14 }}>
-              <button className="btn pri" onClick={() => onIssueFor?.(c)}>Выпустить лицензию</button>
-            </div>
-          )}
-          {!trial && (
-            <div className="row" style={{ marginTop: 14 }}>
-              <button className="btn pri" onClick={() => setRenew(true)}>Продлить</button>
-              <button className="btn" disabled={busy} onClick={() => setRevoked(!c.revoked)}>
-                {c.revoked ? 'Вернуть доступ' : 'Отозвать'}
-              </button>
-              {/* «Позвонил, договорились на среду» — до среды дёргать не о чем,
-                  но клиент продолжает висеть в блоке внимания каждый день. */}
-              {snoozedTill
-                ? <button className="btn ghost" disabled={busy} onClick={unsnooze}>Вернуть во «внимание»</button>
-                : <button className="btn ghost" disabled={busy} onClick={() => setSnooze(true)}>Отложить</button>}
-              <button className="btn ghost" disabled={busy} onClick={() => setHidden(!c.hidden)}>
-                {c.hidden ? 'Вернуть в список' : 'Скрыть'}
-              </button>
-              {c.machine_id && <button className="btn ghost" disabled={busy} onClick={unbind}>Перенести на новый компьютер</button>}
-            </div>
-          )}
-        </div>
-
-        {!trial && <History rows={c.renewals} />}
-
-        {!trial && <PointBlock c={c} points={points} licenses={licenses} kaspiPhone={kaspiPhone} onChanged={onChanged} />}
-
-        {!trial && <RestoreBlock c={c} licenses={licenses} onChanged={onChanged} />}
+        </Fold>
 
         {!trial && (
-          <div className="card">
-            <b>Заметка</b>
+          <Fold title="Оплаты" sub={renewals.length
+            ? `${renewals.length} · всего ${money(paidTotal)} · последняя ${fmtDate(renewals[0]?.created_at)}`
+            : 'продлений из панели ещё не было'}>
+            <History rows={renewals} />
+          </Fold>
+        )}
+
+        {!trial && (
+          <Fold title="Заметка" sub={(c.notes || '').split('\n')[0] || 'пусто — добавить'} open={dirty}>
             <textarea rows={5} value={notes} onChange={e => setNotes(e.target.value)}
               placeholder="Чем занимаются, кто контактное лицо, о чём договорились"
-              style={{ marginTop: 10, resize: 'vertical' }} />
-            <div className="row" style={{ marginTop: 10 }}>
+              style={{ resize: 'vertical' }} />
+            <div className="row">
               <button className="btn" disabled={busy || !dirty} onClick={save}>Сохранить</button>
             </div>
-          </div>
+          </Fold>
+        )}
+
+        {/* Журнал и команды кассе нужны во время аварии, а не каждый день:
+            свёрнуты, но раскрыты сами, когда касса кричит SOS или ответ на
+            запрос ещё в пути. */}
+        {!trial && c.id && (
+          <Fold title="Обслуживание кассы" sub="журнал · перезапуск · справочники"
+            open={sos || !!logPending || !!cmdPending}>
+            <LogRequest c={c} onDone={onChanged} missingCols={missingCols} />
+            <CmdPanel c={c} onDone={onChanged} missingCols={missingCols} />
+          </Fold>
+        )}
+
+        {!trial && (
+          <Fold title="Точка" sub={point
+            ? `${point.name} · ${licenses.filter(l => l.point_id === point.id).length} ${plural(licenses.filter(l => l.point_id === point.id).length, ['касса', 'кассы', 'касс'])}`
+            : 'не в точке · добавить…'}>
+            <PointBlock c={c} points={points} licenses={licenses} kaspiPhone={kaspiPhone} onChanged={onChanged} />
+          </Fold>
+        )}
+
+        {!trial && (
+          <Fold title="Облачная копия" sub={c.key_at ? `ключ сдан ${fmtDate(c.key_at)}` : 'ключ ещё не сдан'}>
+            <RestoreBlock c={c} licenses={licenses} onChanged={onChanged} />
+          </Fold>
         )}
       </div>
 
-      {renew && <RenewModal c={c} kaspiPhone={kaspiPhone}
+      {menu && <ActionMenu title={name} items={menuItems} onClose={() => setMenu(false)} />}
+      {renew && <RenewSheet c={c} kaspiPhone={kaspiPhone}
         onClose={() => setRenew(false)} onDone={onChanged} />}
       {edit && <EditModal c={c} cities={cities} onClose={() => setEdit(false)}
         onDone={() => { setEdit(false); onChanged() }} />}
@@ -284,22 +353,19 @@ function History({ rows }) {
   const list = rows || []
   const total = list.reduce((s, r) => s + (r.amount || 0), 0)
   return (
-    <div className="card">
-      <div className="row">
-        <b>Продления</b>
-        {total > 0 && <span className="muted2 spacer">всего {money(total)}</span>}
-      </div>
-      {!list.length && <div className="empty" style={{ padding: '18px 0' }}>
+    <div>
+      {!list.length && <div className="muted2">
         Продлений ещё не было. Они начнут записываться с первого продления из панели.
       </div>}
       {list.slice(0, 12).map((r, i) => (
-        <div key={i} className="row" style={{ padding: '8px 0', borderTop: '1px solid var(--line)' }}>
+        <div key={i} className="row" style={{ padding: '8px 0', borderTop: i ? '1px solid var(--line)' : 0 }}>
           <span className="muted2">{fmtDate(r.created_at)}</span>
           <span>+{r.days} дн</span>
           <span className="spacer" />
           {r.amount ? <span>{money(r.amount)}</span> : <span className="muted2">сумма не записана</span>}
         </div>
       ))}
+      {total > 0 && list.length > 1 && <div className="muted2" style={{ textAlign: 'right' }}>всего {money(total)}</div>}
     </div>
   )
 }
@@ -342,7 +408,7 @@ function CmdPanel({ c, onDone, missingCols = [] }) {
   }
 
   return (
-    <div className="card" style={{ marginBottom: 16 }}>
+    <div>
       <div className="row">
         <b>Управление кассой</b>
         {noColumn && (
@@ -412,7 +478,7 @@ function LogRequest({ c, onDone, missingCols = [] }) {
   const pending = c.log_requested_at && (!c.last_log_at || new Date(c.last_log_at) < new Date(c.log_requested_at))
   const fresh = c.last_log_at && c.log_requested_at && new Date(c.last_log_at) >= new Date(c.log_requested_at)
   return (
-    <div className="card" style={{ marginBottom: 16 }}>
+    <div style={{ paddingBottom: 10, borderBottom: '1px solid var(--line)' }}>
       <div className="row">
         <b>Журнал кассы</b>
         {noColumn && (
@@ -479,8 +545,8 @@ function SnoozeModal({ c, onClose, onDone }) {
   return (
     <Modal title="Отложить до даты" onClose={onClose} keepOpen>
       <div className="muted2">
-        «{c.customer}» до этой даты не будет попадать в «требует внимания сегодня».
-        В списке клиентов и в цифрах он остаётся.
+        «{c.customer}» до этой даты помечен как «договорились» — в карточке видно, до
+        какого числа. В списке клиентов и в цифрах он остаётся.
       </div>
       <div className="row">
         {[3, 7, 30].map(d => (
@@ -557,64 +623,83 @@ function EditModal({ c, cities, onClose, onDone }) {
   )
 }
 
-function RenewModal({ c, kaspiPhone, onClose, onDone }) {
-  const [days, setDays] = useState(30)
-  // Сумма подставляется из цены клиента: в 9 случаях из 10 платят ровно её,
-  // а поправить разовую скидку можно прямо здесь.
+/**
+ * Продление — НЕ в одно нажатие: сперва лист «Проверьте, что деньги пришли в
+ * Kaspi». Сумма подставляется из цены клиента — это цена ОДНОГО продления, на
+ * число месяцев она не умножается (кто-то платит за месяц, кто-то сразу за
+ * год), и поле остаётся редактируемым: скидку правят прямо здесь. Срок
+ * считается от конца текущего (или от сегодня, если уже истекла) — так же,
+ * как его посчитает воркер (/api/renew).
+ */
+export function RenewSheet({ c, kaspiPhone, onClose, onDone }) {
+  const [term, setTerm] = useState(30)
+  const [custom, setCustom] = useState('')
   const [amount, setAmount] = useState(c.price ?? '')
   const [busy, setBusy] = useState(false)
-  const [msg, setMsg] = useState('')
-  const n = Number(days) || 0
+  const [done, setDone] = useState(null)      // {to, amount, msg}
+  const n = term === 'custom' ? Number(custom) || 0 : term
+  const name = c.customer || c.shop || c.subject
+  const to = n > 0 ? fmtDate(new Date(Math.max(Date.now(), new Date(c.expires_at || 0).getTime()) + n * 86400000)) : null
+  const sum = amount === '' ? null : Number(amount)
+  const paidAt = paidClaim(c)
 
   const go = async () => {
     setBusy(true)
     try {
-      const r = await api('renew', { id: c.id, days: Number(days), amount: amount === '' ? null : Number(amount) })
+      const r = await api('renew', { id: c.id, days: n, amount: sum })
       // Текст клиенту готовим здесь же: раньше владелец писал его руками
       // каждый раз, подставляя дату из головы.
-      setMsg(`Здравствуйте! Подписка iMag продлена до ${fmtDate(r.expires_at)}.`
-        + (kaspiPhone ? ` Оплата на Kaspi: ${kaspiPhone}.` : ''))
+      setDone({
+        to: fmtDate(r.expires_at), amount: sum,
+        msg: `Здравствуйте! Подписка iMag продлена до ${fmtDate(r.expires_at)}.`
+          + (kaspiPhone ? ` Оплата на Kaspi: ${kaspiPhone}.` : ''),
+      })
       toast.ok(`Продлено до ${fmtDate(r.expires_at)}`)
-      // Карточку обновляем, но окно оставляем открытым: иначе готовый текст
-      // клиенту не показывался вообще, и его писали руками.
+      // Список обновляем, а лист оставляем: иначе готовый текст клиенту не
+      // показывался вообще, и его писали руками.
       onDone()
     } catch (e) { toast.err(e.message) } finally { setBusy(false) }
   }
 
+  if (done) {
+    return (
+      <Modal title={name} onClose={onClose}>
+        <div className="plate ok">✓ Продлено до {done.to}{done.amount ? ` · записано ${money(done.amount)}` : ''}</div>
+        <div className="muted2">Текст клиенту — уже готов:</div>
+        <textarea readOnly rows={4} value={done.msg} />
+        <div className="btnrow">
+          <button className="bigbtn sec" onClick={() => { navigator.clipboard?.writeText(done.msg); toast.ok('Скопировано') }}>Скопировать</button>
+          <button className="bigbtn sec" onClick={onClose}>Готово</button>
+        </div>
+      </Modal>
+    )
+  }
+
   return (
-    <Modal title="Продлить подписку" onClose={onClose} keepOpen>
-      <div className="muted2">{c.customer}</div>
-      {/* Подпись у поля и выбранный пресет подсвечен: голое «30» рядом с
-          кнопками «30 дн / 90 дн / 1 год» не говорило, что это и что выбрано. */}
-      <div className="row" style={{ alignItems: 'flex-end' }}>
-        <label style={{ maxWidth: 110 }}>Дней
-          <input type="number" min="1" value={days} onChange={e => setDays(e.target.value)} /></label>
-        {[30, 90, 365].map(d => (
-          <button key={d} className={'btn sm' + (n === d ? ' on' : '')} aria-pressed={n === d}
-            onClick={() => setDays(d)}>{d === 365 ? '1 год' : d + ' дн'}</button>
-        ))}
+    <Modal title={`Продлить «${name}»${to ? ' до ' + to : ''}${sum ? ' · ' + money(sum) : ''}`} onClose={onClose} keepOpen>
+      <div className="plate warn">
+        Проверьте, что деньги пришли в Kaspi{paidAt ? ` — клиент нажал «Я оплатил» ${agoFine(paidAt)}` : ''}
       </div>
+      <Seg label="Срок" value={term} onChange={setTerm}
+        opts={[[30, '30 дн'], [90, '90 дн'], [365, '1 год'], ['custom', 'Другое']]} />
+      {term === 'custom' && (
+        <label>Дней<input type="number" min="1" value={custom} onChange={e => setCustom(e.target.value)} autoFocus /></label>
+      )}
       {/* Сумма нужна для истории платежей: без неё продление запишется, но на
           вопрос «сколько он всего заплатил» ответа опять не будет. */}
       <label>Сумма, ₸
-        <input type="number" min="0" value={amount} onChange={e => setAmount(e.target.value)}
+        <input type="number" min="0" inputMode="numeric" value={amount} onChange={e => setAmount(e.target.value)}
           placeholder={c.price ? '' : 'необязательно'} />
       </label>
-      {/* Дату видно ДО нажатия: раньше она появлялась только в ответе сервера */}
       <div className="muted2">
-        {n > 0 ? `Продлится до ${fmtDate(new Date(Math.max(Date.now(), new Date(c.expires_at || 0).getTime()) + n * 86400000))}`
-          : 'Укажите число дней'}
+        Сейчас {c.expires_at ? 'до ' + fmtDate(c.expires_at) : 'без даты'}
+        {' · '}{c.price ? `цена клиента ${money(c.price)} за продление` : 'цена клиента не указана'}
       </div>
-      {msg && <>
-        <textarea readOnly rows={3} value={msg} />
-        <button className="btn" onClick={() => { navigator.clipboard.writeText(msg); toast.ok('Скопировано') }}>
-          Скопировать текст клиенту
-        </button>
-      </>}
-      <div className="row">
-        <button className="btn ghost spacer" onClick={onClose}>Закрыть</button>
-        <button className="btn pri" disabled={busy || n <= 0} onClick={go}>{busy ? 'Секунду…' : 'Продлить'}</button>
-      </div>
+      <button className="bigbtn" disabled={busy || n <= 0} onClick={go}>
+        {busy ? 'Секунду…' : 'Деньги пришли — продлить'}
+        {!busy && to && <small>до {to}{sum ? ' · ' + money(sum) : ''}</small>}
+      </button>
+      <button className="bigbtn sec" onClick={onClose}>Отмена</button>
     </Modal>
   )
 }
@@ -662,8 +747,7 @@ function PointBlock({ c, points, licenses, kaspiPhone, onChanged }) {
   }
 
   return (
-    <div className="card">
-      <b>Точка</b>
+    <div>
       {point ? (
         <>
           <div style={{ margin: '10px 0 6px' }}>{point.name} · касс: {members.length}</div>
@@ -734,16 +818,12 @@ function PointRenewModal({ point, members, kaspiPhone, onClose, onDone }) {
   return (
     <Modal title="Продлить точку" onClose={onClose} keepOpen>
       <div className="muted2">{point.name}: {members.map(m => m.customer).join(', ')}</div>
-      {/* Подпись у поля и выбранный пресет подсвечен: голое «30» рядом с
-          кнопками «30 дн / 90 дн / 1 год» не говорило, что это и что выбрано. */}
-      <div className="row" style={{ alignItems: 'flex-end' }}>
-        <label style={{ maxWidth: 110 }}>Дней
-          <input type="number" min="1" value={days} onChange={e => setDays(e.target.value)} /></label>
-        {[30, 90, 365].map(d => (
-          <button key={d} className={'btn sm' + (n === d ? ' on' : '')} aria-pressed={n === d}
-            onClick={() => setDays(d)}>{d === 365 ? '1 год' : d + ' дн'}</button>
-        ))}
-      </div>
+      <Seg label="Срок" value={[30, 90, 365].includes(n) ? n : 'custom'}
+        onChange={v => setDays(v === 'custom' ? '' : v)}
+        opts={[[30, '30 дн'], [90, '90 дн'], [365, '1 год'], ['custom', 'Другое']]} />
+      {![30, 90, 365].includes(n) && (
+        <label>Дней<input type="number" min="1" value={days} onChange={e => setDays(e.target.value)} /></label>
+      )}
       <label>Сумма за всю точку, ₸
         <input type="number" min="0" value={amount} onChange={e => setAmount(e.target.value)} placeholder="необязательно" />
       </label>
@@ -757,10 +837,11 @@ function PointRenewModal({ point, members, kaspiPhone, onClose, onDone }) {
           Скопировать текст клиенту
         </button>
       </>}
-      <div className="row">
-        <button className="btn ghost spacer" onClick={onClose}>Закрыть</button>
-        <button className="btn pri" disabled={busy || n <= 0 || !!doneTo} onClick={go}>{busy ? 'Секунду…' : doneTo ? 'Продлено' : 'Продлить'}</button>
-      </div>
+      {!doneTo && <button className="bigbtn" disabled={busy || n <= 0} onClick={go}>
+        {busy ? 'Секунду…' : 'Деньги пришли — продлить точку'}
+        {!busy && n > 0 && <small>до {fmtDate(new Date(latest + n * 86400000))}{amount !== '' ? ' · ' + money(amount) : ''}</small>}
+      </button>}
+      <button className="bigbtn sec" onClick={onClose}>{doneTo ? 'Готово' : 'Отмена'}</button>
     </Modal>
   )
 }
@@ -807,9 +888,8 @@ function RestoreBlock({ c, licenses = [], onChanged }) {
   }
 
   return (
-    <div className="card">
-      <b>Восстановление облачной копии</b>
-      <div style={{ margin: '10px 0' }}>
+    <div>
+      <div style={{ marginBottom: 10 }}>
         {c.key_at
           ? <>Ключ сдан · {fmtDate(c.key_at)}</>
           : <span className="muted2">Касса ещё не сдала ключ — сдаст сама после обновления, при связи с интернетом.</span>}

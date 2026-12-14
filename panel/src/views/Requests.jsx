@@ -1,14 +1,23 @@
 // Заявки на активацию: касса шлёт заявку, владелец одобряет, касса сама
 // забирает лицензию. Раньше код компьютера приходилось выпрашивать у клиента —
 // ровно то, ради чего заявки и делались.
-import { useState , useEffect} from 'react'
-import { api, useApi, fmtDate } from '../api'
-import { Tag, Modal, toast, confirmDialog } from '../ui'
+import { useState, useEffect } from 'react'
+import { api, useApi, fmtDate, hhmm, daysAgo } from '../api'
+import { Modal, toast, confirmDialog, Icon, tail, telHref } from '../ui'
 import { BIZ } from './Trials'
+import LicenseForm from './LicenseForm'
 
 /** Ждут решения = заявка есть, а лицензии по ней ещё нет. Остальное — история. */
 export const pendingCount = (rows) =>
   (rows || []).filter(r => r.status !== 'rejected' && !r.license_id).length
+export const isWaiting = (r) => r.status !== 'rejected' && !r.license_id
+
+/** «сегодня 07:12» / «вчера 18:40» / «12.12.2026» — когда пришла заявка. */
+export const whenText = (s) => {
+  if (!s) return ''
+  const d = daysAgo(s)
+  return d === 0 ? `сегодня ${hhmm(s)}` : d === 1 ? `вчера ${hhmm(s)}` : fmtDate(s)
+}
 
 export default function Requests({ onApproved, onReload }) {
   const { data, error, loading, reload } = useApi('requests/list')
@@ -36,45 +45,53 @@ export default function Requests({ onApproved, onReload }) {
 
   // Ждущие решения отдельно от истории: иначе через год это стена из двух сотен
   // карточек, среди которых надо найти одну новую.
-  const waiting = rows.filter(r => r.status !== 'rejected' && !r.license_id)
+  const waiting = rows.filter(isWaiting)
   const history = rows.filter(r => !waiting.includes(r))
   const shown = tab === 'waiting' ? waiting : history
 
   return (
     <>
-      <div className="row stickybar" style={{ marginBottom: 14 }}>
-        <button className={'btn sm' + (tab === 'waiting' ? ' pri' : '')} onClick={() => setTab('waiting')}>
-          Ждут решения{waiting.length ? ` ${waiting.length}` : ''}
-        </button>
-        <button className={'btn sm' + (tab === 'history' ? ' pri' : '')} onClick={() => setTab('history')}>
-          История{history.length ? ` ${history.length}` : ''}
-        </button>
+      <div className="chips" style={{ marginBottom: 12 }}>
+        <button className={'chip' + (tab === 'waiting' ? ' on' : '')} onClick={() => setTab('waiting')}>
+          Ждут <span className="n">{waiting.length}</span></button>
+        <button className={'chip' + (tab === 'history' ? ' on' : '')} onClick={() => setTab('history')}>
+          История <span className="n">{history.length}</span></button>
       </div>
       {!shown.length && <div className="empty">
         {tab === 'waiting' ? 'Все заявки разобраны' : 'История пуста'}</div>}
       <div className="grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))' }}>
         {shown.map(r => {
-          const waiting = r.status !== 'rejected' && !r.license_id
+          const wait = isWaiting(r)
           return (
-            <div className="card" key={r.machine_id}>
-              <div className="row">
-                <b>{r.shop || 'Без названия'}</b>
-                {waiting ? <Tag tone="warn">ждёт решения</Tag>
-                  : r.status === 'rejected' ? <Tag tone="bad">отклонена</Tag>
-                    : <Tag tone="ok">одобрена</Tag>}
+            <div className="card" key={r.machine_id} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div className="row" style={{ flexWrap: 'nowrap', alignItems: 'flex-start' }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontSize: 16, fontWeight: 650 }}>{r.shop || 'Без названия'}</div>
+                  <div className="muted2" style={{ marginTop: 2 }}>
+                    {[BIZ[r.business_type] || r.business_type, r.app_version].filter(Boolean).join(' · ')}
+                    {' · код '}
+                    {/* Полный код компьютера строку не украшает: хвоста хватает
+                        отличить, полный копируется нажатием. */}
+                    <button className="codebtn" title="Скопировать код компьютера" onClick={() => {
+                      navigator.clipboard?.writeText(r.machine_id); toast.ok('Код компьютера скопирован')
+                    }}>{tail(r.machine_id, 6)}</button>
+                  </div>
+                </div>
+                <span className="muted2" style={{ whiteSpace: 'nowrap' }}>{whenText(r.created_at)}</span>
               </div>
-              <div className="muted2" style={{ marginTop: 6, fontFamily: 'ui-monospace, monospace', wordBreak: 'break-all' }}>
-                {r.machine_id}
-              </div>
-              <div className="muted2" style={{ marginTop: 4 }}>
-                {r.contact || 'контакт не указан'} · {BIZ[r.business_type] || r.business_type || '—'}
-                {' · версия '}{r.app_version || '—'} · {fmtDate(r.created_at)}
-              </div>
-              {r.license_id && <div className="muted2" style={{ marginTop: 4 }}>лицензия {r.license_id}</div>}
-              {waiting && (
-                <div className="row" style={{ marginTop: 12 }}>
-                  <button className="btn pri" onClick={() => setApprove(r)}>Одобрить</button>
-                  <button className="btn" disabled={busy === r.machine_id} onClick={() => reject(r)}>Отклонить</button>
+              {!wait && (
+                <div>{r.status === 'rejected' ? <span className="why bad">отклонена</span>
+                  : <span className="why ok">одобрена{r.license_id ? ' · ' + r.license_id : ''}</span>}</div>
+              )}
+              {/* Перед одобрением часто хочется позвонить: телефон — кнопкой,
+                  а не текстом, который надо переписывать в звонилку. */}
+              {r.contact
+                ? <a className="pill" style={{ alignSelf: 'flex-start' }} href={telHref(r.contact)}>{Icon.phone}Позвонить · {r.contact}</a>
+                : <span className="muted2">телефон не указан</span>}
+              {wait && (
+                <div className="row" style={{ flexWrap: 'nowrap' }}>
+                  <button className="pill pri grow big" onClick={() => setApprove(r)}>Одобрить</button>
+                  <button className="pill big" disabled={busy === r.machine_id} onClick={() => reject(r)}>Отклонить</button>
                 </div>
               )}
             </div>
@@ -87,54 +104,24 @@ export default function Requests({ onApproved, onReload }) {
   )
 }
 
-// Раньше одобрение спрашивало два подряд prompt() — имя и срок. Промахнулся в
-// первом, отменил, начинай сначала. Здесь это одна форма.
-function ApproveModal({ r, onClose, onDone }) {
-  const [customer, setCustomer] = useState(r.shop || '')
-  const [days, setDays] = useState(30)
-  const [terminals, setTerminals] = useState(1)
+// Одобрение — та же форма, что при выпуске лицензии: имя, телефон, срок, цена.
+// Раньше одобрение спрашивало два подряд prompt() — имя и срок, а цену и
+// телефон потом искали в карточке, и «Ожидается за 30 дней» врало.
+export function ApproveModal({ r, onClose, onDone }) {
   const [busy, setBusy] = useState(false)
-  // Бессрочная — флажком, как при выпуске лицензии (App.jsx, IssueModal):
-  // «0 — бессрочно» в поле дней — та же ловушка, что закрыли там. Стёр число,
-  // чтобы вписать 90, отвлёкся — и касса бесплатно получила вечную лицензию.
-  // Воркеру уходит прежнее значение: days 0 → expires_at = null.
-  const [forever, setForever] = useState(false)
-  const daysOk = forever || Number(days) > 0
-
-  const go = async () => {
+  const submit = async (v) => {
     setBusy(true)
     try {
-      const d = await api('requests/approve', {
-        machine_id: r.machine_id, customer, days: forever ? 0 : Number(days), terminals: Number(terminals),
-      })
-      toast.ok('Одобрено: ' + d.id)
+      await api('requests/approve', { machine_id: r.machine_id, ...v })
+      toast.ok('Одобрено — касса заберёт лицензию сама')
       onDone()
     } catch (e) { toast.err(e.message) } finally { setBusy(false) }
   }
-
   return (
-    <Modal title="Одобрить заявку" onClose={onClose}>
-      <label>Клиент — как назвать в списке
-        <input value={customer} onChange={e => setCustomer(e.target.value)} autoFocus /></label>
-      <div className="row">
-        <label style={{ flex: 1 }}>Дней
-          {forever
-            ? <input value="без срока" readOnly disabled />
-            : <input type="number" min="1" value={days} onChange={e => setDays(e.target.value)} />}</label>
-        <label style={{ flex: 1 }}>Терминалов
-          <input type="number" min="1" value={terminals} onChange={e => setTerminals(e.target.value)} /></label>
-      </div>
-      <label className="row" style={{ alignItems: 'center', gap: 8 }}>
-        <input type="checkbox" checked={forever} onChange={e => setForever(e.target.checked)} style={{ width: 'auto' }} />
-        Бессрочная — без даты окончания
-      </label>
-      <div className="muted2">Касса заберёт лицензию сама, вводить код клиенту не нужно.</div>
-      <div className="row">
-        <button className="btn ghost spacer" onClick={onClose}>Отмена</button>
-        <button className="btn pri" disabled={busy || !customer.trim() || !daysOk} onClick={go}>
-          {busy ? 'Секунду…' : forever ? 'Одобрить бессрочную' : 'Одобрить'}
-        </button>
-      </div>
+    <Modal title="Одобрить заявку" onClose={onClose} keepOpen>
+      <LicenseForm verb="Одобрить" busy={busy} submit={submit}
+        pre={{ customer: r.shop || '', contact: r.contact || '' }}
+        note="Касса заберёт лицензию сама — код клиенту вводить не нужно." />
     </Modal>
   )
 }

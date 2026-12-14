@@ -6,7 +6,8 @@
 // ещё не видели. Очередь идёт по частоте: сперва то, что реально возят.
 import { useEffect, useMemo, useState } from 'react'
 import { api, useApi, fmtDate, plural } from '../api'
-import { toast, confirmDialog } from '../ui'
+import { toast, confirmDialog, SearchBox, ActionMenu, Icon } from '../ui'
+import { nameMatch } from '../names'
 
 export const aliasPendingCount = (rows) => (rows || []).length
 
@@ -90,28 +91,28 @@ export default function Aliases({ onCounts, onReload }) {
   if (error) return <div className="card" style={{ borderColor: 'var(--bad)' }}>{error}</div>
   if (loading && !data) return <div className="empty">Загрузка…</div>
 
+  const TABS = [['pending', 'Без кода'], ['approved', 'Привязаны'], ['rejected', 'Не товар']]
   return (
     <>
-      <div className="row stickybar" style={{ marginBottom: 14 }}>
-        {[['pending', 'Ждут кода'], ['approved', 'Привязанные'], ['rejected', 'Отклонённые']].map(([id, label]) => (
-          <button key={id} className={'btn sm' + (tab === id && !searching ? ' pri' : '')}
-            // Пока идёт поиск, вкладки на выдачу не влияют: подсвеченная кнопка
-            // тут врала бы, что находки именно из неё.
+      {/* Поиск — по всем трём вкладкам сразу, на своём месте сверху. */}
+      <div style={{ marginBottom: 10 }}>
+        <SearchBox value={q} onChange={setQ} placeholder="Написание или штрихкод — во всех вкладках" />
+      </div>
+      <div className="chips" style={{ marginBottom: 10 }}>
+        {TABS.map(([id, label]) => (
+          <button key={id} className={'chip' + (tab === id && !searching ? ' on' : '')}
+            // Пока идёт поиск, вкладки на выдачу не влияют: подсвеченная тут
+            // врала бы, что находки именно из неё.
             style={searching ? { opacity: 0.5 } : undefined}
-            onClick={() => { setQ(''); setTab(id) }}>{label}</button>
-        ))}
-        {tab === 'pending' && trustedCount > 0 && (
-          <button className="btn sm pri" disabled={approving} onClick={approveTrusted}>
-            {approving ? 'Одобряю…' : `Одобрить бесспорные · ${trustedCount}`}
+            onClick={() => { setQ(''); setTab(id) }}>
+            {label}{tab === id && !searching && data?.total != null && <span className="n">{data.total}</span>}
           </button>
-        )}
-        <input value={q} onChange={e => setQ(e.target.value)} placeholder="Поиск по всем вкладкам: название или код"
-          style={{ marginLeft: 'auto', maxWidth: 260 }} />
-        <span className="muted" style={{ fontSize: 13 }}>
-          {searching
-            ? (found == null ? 'ищу…' : `${found.length} по всем вкладкам`)
-            : data?.total != null ? `${data.total} всего${readyCount ? ` · с кодом от магазинов ${readyCount} — они сверху` : ''}` : ''}
-        </span>
+        ))}
+      </div>
+      <div className="muted2" style={{ margin: '0 2px 10px' }}>
+        {searching
+          ? (found == null ? 'ищу…' : `${found.length} по всем вкладкам`)
+          : tab === 'pending' && readyCount ? `с кодом от магазинов — ${readyCount}, они сверху` : ''}
       </div>
 
       {searchErr && <div className="card" style={{ borderColor: 'var(--bad)' }}>{searchErr}</div>}
@@ -135,7 +136,7 @@ export default function Aliases({ onCounts, onReload }) {
         </div>
       )}
 
-      <div className="grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))' }}>
+      <div className="grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', alignItems: 'start' }}>
         {shown.map(r => (
           <AliasCard key={r.id} r={r} onDone={afterChange}
             tab={searching ? (r.status || 'pending') : tab}
@@ -152,39 +153,70 @@ export default function Aliases({ onCounts, onReload }) {
           <button className="btn sm" disabled={page >= pages - 1} onClick={() => setPage(p => p + 1)}>Вперёд →</button>
         </div>
       )}
+
+      {/* «Одобрить бесспорные» — внизу, у пальца, и не похожа на вкладку:
+          раньше синяя кнопка стояла в ряду вкладок и сливалась с ними. */}
+      {tab === 'pending' && !searching && trustedCount > 0 && (
+        <div className="actbar">
+          <span className="muted2">{trustedCount} — код привязали два и больше магазина</span>
+          <button className="pill pri" disabled={approving} onClick={approveTrusted}>
+            {approving ? 'Одобряю…' : `Одобрить бесспорные ${trustedCount}`}
+          </button>
+        </div>
+      )}
     </>
   )
 }
 
-// Что за товар прячется за кодом. Соглашаться с чужой привязкой вслепую
-// нельзя: код — это цифры, а ошибка тут разъезжается по всем магазинам.
-function CodeName({ r }) {
-  if (!r.code_names) return null            // спросить справочник не удалось
-  if (!r.code_names.length) {
-    return <div style={{ marginTop: 2 }}>в общем справочнике этого кода ещё нет</div>
-  }
-  return (
-    <div style={{ marginTop: 2 }}>
-      в справочнике: <b style={{ wordBreak: 'break-word' }}>{r.code_names[0]}</b>
-      {/* Разные названия под одним кодом — сам по себе повод не соглашаться. */}
-      {r.code_names.length > 1 && (
-        <span style={{ color: 'var(--bad)' }}> · и ещё {r.code_names.length - 1}: {r.code_names.slice(1, 3).join(', ')}</span>
-      )}
+// Плашка совпадения: похоже ли написание на название в справочнике под
+// предложенным кодом. Совпадение вслепую — главная ошибка словаря.
+function MatchPlate({ r, code }) {
+  if (r.risky) {
+    return <div className="plate bad">
+      {String(code).length === 14
+        ? 'это 14 цифр — обычно код коробки, а не штуки: по нему касса товар на продаже не найдёт'
+        : 'код «2…» — внутренний код магазина, у соседей под ним другой товар'}
     </div>
+  }
+  const m = r.code_names?.length ? nameMatch(r.raw_name, r.code_names[0]) : null
+  const venues = r.proposed_venues ? ` · уже ${plural(r.proposed_venues, ['привязала', 'привязали', 'привязали'])} ${r.proposed_venues} ${plural(r.proposed_venues, ['точка', 'точки', 'точек'])}` : ''
+  return (
+    <>
+      {m === true && <div className="plate ok">✓ названия совпадают{venues}</div>}
+      {m === false && <div className="plate warn">⚠ названия не совпадают — проверьте код{venues}</div>}
+      {m === null && r.code_names && <div className="plate mut">кода нет в справочнике — сверьте с упаковкой{venues}</div>}
+      {/* Разные названия под одним кодом — сам по себе повод не соглашаться. */}
+      {r.code_names?.length > 1 && (
+        <div className="plate bad">под этим кодом в справочнике ещё {r.code_names.length - 1}: {r.code_names.slice(1, 3).join(', ')}</div>
+      )}
+    </>
   )
 }
+
+/** «5449000000996 → Coca-Cola 1 л» — код и что за ним в справочнике. */
+const CodeLine = ({ code, r }) => (
+  <div className="plate mut" style={{ overflowWrap: 'anywhere', fontSize: 14.5 }}>
+    <span className="mono">{code}</span> → <b style={{ color: 'var(--fg)' }}>{!r.code_names ? '…' : r.code_names.length ? r.code_names[0] : 'нет в справочнике'}</b>
+  </div>
+)
 
 function AliasCard({ r, onDone, tab, showStatus }) {
   // На «Привязанных» карточка тоже редактируемая: ошибиться кодом легко, а
   // исправить это раньше было нечем — только руками в базе.
   const bound = tab === 'approved'
   const editable = tab === 'pending' || bound
+  const proposal = editable && !bound && r.proposed && !r.disputed
   const [bc, setBc] = useState(r.barcode || '')
   const [busy, setBusy] = useState(false)
   const [hints, setHints] = useState(null)
+  const [menu, setMenu] = useState(false)
+  // Ручной ввод — под «Другой код…». Где готового ответа магазинов нет, ввод
+  // и есть единственное действие — там он открыт сразу.
+  const [manual, setManual] = useState(tab === 'pending' && !r.proposed)
+  const good = proposal && !r.risky && (!r.code_names?.length || nameMatch(r.raw_name, r.code_names[0]) !== false)
 
   // Подсказка из справочника: ищем по словам самого написания. Иначе штрихкод
-  // пришлось бы искать во вкладке «Каталог» и переносить сюда руками.
+  // пришлось бы искать в каталоге и переносить сюда руками.
   const suggest = async () => {
     setBusy(true)
     try {
@@ -216,7 +248,7 @@ function AliasCard({ r, onDone, tab, showStatus }) {
   const unbind = async () => {
     if (!await confirmDialog({
       title: 'Отвязать штрихкод',
-      message: `«${r.raw_name}» вернётся в очередь «Ждут кода», а на кассах эта привязка пропадёт при следующем запуске. Продолжить?`,
+      message: `«${r.raw_name}» вернётся в очередь «Без кода», а на кассах эта привязка пропадёт при следующем запуске. Продолжить?`,
       confirmText: 'Отвязать',
     })) return
     setBusy(true)
@@ -226,113 +258,109 @@ function AliasCard({ r, onDone, tab, showStatus }) {
 
   const reject = async () => {
     if (!await confirmDialog({
-      title: 'Отклонить строку',
-      message: `«${r.raw_name}» — это мусор из распознавания, а не товар? Строка уйдёт в отклонённые и больше не будет всплывать.`,
-      confirmText: 'Отклонить',
+      title: 'Это не товар?',
+      message: `«${r.raw_name}» — мусор из распознавания, а не товар? Строка уйдёт в «Не товар» и больше не будет всплывать.`,
+      confirmText: 'Не товар',
     })) return
     setBusy(true)
     try { await api('aliases/reject', { id: r.id }); toast.ok('Отклонено'); onDone() }
     catch (e) { toast.err(e.message) } finally { setBusy(false) }
   }
 
+  const hits = r.hits || 1
   return (
-    <div className="card">
+    <div className="card" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
       {/* В общем поиске находка приходит из любой вкладки. Называем вкладку
           прямо, а не состояние словами: искать её потом всё равно там. */}
       {showStatus && (
-        <div style={{ marginBottom: 8 }}>
-          <span className={'tag ' + (tab === 'approved' ? 'ok' : tab === 'rejected' ? 'bad' : 'warn')}>
-            <span className="dot" />
-            во вкладке «{tab === 'approved' ? 'Привязанные' : tab === 'rejected' ? 'Отклонённые' : 'Ждут кода'}»
+        <div>
+          <span className={'why ' + (tab === 'approved' ? 'ok' : tab === 'rejected' ? 'bad' : 'warn')}>
+            во вкладке «{tab === 'approved' ? 'Привязаны' : tab === 'rejected' ? 'Не товар' : 'Без кода'}»
           </span>
         </div>
       )}
-      <div style={{ fontWeight: 600, wordBreak: 'break-word' }}>{r.raw_name}</div>
-      <div className="muted" style={{ fontSize: 13, marginTop: 4 }}>
-        {r.supplier ? `${r.supplier} · ` : ''}
-        {r.supplier_code ? `арт. ${r.supplier_code} · ` : ''}
-        встречалось {r.hits || 1} {plural(r.hits || 1, ['раз', 'раза', 'раз'])}
+      <div className="row" style={{ flexWrap: 'nowrap', alignItems: 'baseline' }}>
+        <div style={{ flex: 1, minWidth: 0, fontWeight: 650, fontSize: 16, overflowWrap: 'anywhere' }}>{r.raw_name}</div>
         {/* Из скольких магазинов пришло: сколько точек ждут этой привязки —
             главный довод разобрать строку сейчас, а не потом. */}
-        {r.venues > 1 ? ` в ${r.venues} ${plural(r.venues, ['точке', 'точках', 'точках'])}` : ''}
-        {r.updated_at ? ` · ${fmtDate(r.updated_at)}` : ''}
+        <span className="muted2" style={{ whiteSpace: 'nowrap' }}>
+          {hits} {plural(hits, ['раз', 'раза', 'раз'])}{r.venues > 1 ? ` · ${r.venues} ${plural(r.venues, ['точка', 'точки', 'точек'])}` : ''}
+        </span>
       </div>
-
-      {bound && (
-        <div className="muted" style={{ marginTop: 10, fontSize: 13 }}>
-          штрихкод <b>{r.barcode}</b>
-          <CodeName r={r} />
+      {(r.supplier || r.supplier_code || r.updated_at) && (
+        <div className="muted2" style={{ marginTop: -6 }}>
+          {[r.supplier, r.supplier_code ? `арт. ${r.supplier_code}` : null, r.updated_at ? fmtDate(r.updated_at) : null].filter(Boolean).join(' · ')}
         </div>
       )}
+
+      {bound && r.barcode && <CodeLine code={r.barcode} r={r} />}
 
       {/* Код, который магазины привязали сами сканером в приёмке. Это не
           заявка «привяжите нам», а готовый ответ: остаётся согласиться. */}
-      {editable && r.proposed && (
-        <div className="muted" style={{ marginTop: 10, fontSize: 13 }}>
-          {r.disputed
-            ? <>
-                точки прислали <b>разные</b> коды — выберите верный:
-                <div className="row" style={{ marginTop: 8, gap: 8, flexWrap: 'wrap' }}>
-                  {(r.proposals || []).map(p => (
-                    <button key={p.code} className="btn sm" disabled={busy} onClick={() => bind(p.code)}>
-                      {p.code} · {p.venues} {plural(p.venues, ['точка', 'точки', 'точек'])}
-                    </button>
-                  ))}
-                </div>
-              </>
-            : <>магазины уже привязали <b>{r.proposed}</b> ({r.proposed_venues} {plural(r.proposed_venues, ['точка', 'точки', 'точек'])})</>}
-          {!r.disputed && <CodeName r={r} />}
-          {!r.disputed && r.risky && (
-            <div style={{ color: 'var(--bad)', marginTop: 4 }}>
-              {String(r.proposed).length === 14
-                ? 'это 14 цифр — обычно код коробки, а не штуки: по нему касса товар на продаже не найдёт'
-                : 'код начинается на «2» — внутренний код магазина, у соседей под ним другой товар'}
-            </div>
-          )}
-          {!r.disputed && !bound && (
-            <div className="row" style={{ marginTop: 8, gap: 8 }}>
-              {/* Опасный код — не главной кнопкой: красное «внутренний код» над
-                  синим «Согласиться» говорило «нельзя» и «жми» одновременно. */}
-              <button className={'btn sm' + (r.risky ? '' : ' pri')} disabled={busy} onClick={() => bind(r.proposed)}>
-                {r.risky ? 'Всё равно привязать' : '✓ Согласиться'}: {r.proposed}
+      {proposal && <><CodeLine code={r.proposed} r={r} /><MatchPlate r={r} code={r.proposed} /></>}
+      {editable && !bound && r.disputed && (
+        <div className="muted" style={{ fontSize: 13.5 }}>
+          точки прислали <b>разные</b> коды — выберите верный:
+          <div className="row" style={{ marginTop: 8, gap: 8 }}>
+            {(r.proposals || []).map(p => (
+              <button key={p.code} className="pill mono" disabled={busy} onClick={() => bind(p.code)}>
+                {p.code} · {p.venues} {plural(p.venues, ['точка', 'точки', 'точек'])}
               </button>
-            </div>
-          )}
+            ))}
+          </div>
         </div>
       )}
 
-      {!editable ? (
-        <div className="muted" style={{ marginTop: 10, fontSize: 13 }}>
-          {r.barcode ? <>штрихкод <b>{r.barcode}</b></> : 'без кода'}
-        </div>
-      ) : (
-        <>
-          <div className="row" style={{ marginTop: 10, gap: 8 }}>
-            <input value={bc} onChange={e => setBc(e.target.value.replace(/\D/g, ''))}
-              placeholder="Штрихкод с упаковки" inputMode="numeric"
-              style={{ flex: 1, minWidth: 0 }} />
-            <button className="btn sm" disabled={busy} onClick={suggest}>Найти в справочнике</button>
-          </div>
+      {!editable && (
+        <div className="muted2">{r.barcode ? <>штрихкод <b className="mono">{r.barcode}</b></> : 'без кода'}</div>
+      )}
 
+      {editable && (
+        <div className="row" style={{ flexWrap: 'nowrap', gap: 6 }}>
+          {/* Одна главная кнопка. Опасный или непохожий код — не главной: красное
+              «внутренний код» над синим «Согласиться» говорило «нельзя» и «жми»
+              одновременно. */}
+          {proposal && good && <>
+            <button className="pill pri grow big" disabled={busy} onClick={() => bind(r.proposed)}>{Icon.check}Согласиться</button>
+            {!manual && <button className="pill big" disabled={busy} onClick={() => setManual(true)}>Другой код…</button>}
+          </>}
+          {proposal && !good && <>
+            {!manual && <button className="pill pri grow big" disabled={busy} onClick={() => setManual(true)}>Другой код…</button>}
+            <button className={'pill big' + (manual ? ' grow' : '')} disabled={busy} onClick={() => bind(r.proposed)}>
+              {r.risky ? 'Всё равно привязать' : 'Всё равно'}</button>
+          </>}
+          {bound && !manual && <button className="pill grow big" disabled={busy} onClick={() => setManual(true)}>Изменить код…</button>}
+          {!proposal && !bound && <span style={{ flex: 1 }} />}
+          <button className="ib sm" aria-label="Ещё действия" title="Ещё" onClick={() => setMenu(true)}>{Icon.more}</button>
+        </div>
+      )}
+
+      {editable && manual && (
+        <>
+          <div className="row" style={{ gap: 8, flexWrap: 'nowrap' }}>
+            <input value={bc} onChange={e => setBc(e.target.value.replace(/\D/g, ''))}
+              placeholder="Штрихкод с упаковки" inputMode="numeric" className="mono"
+              style={{ flex: 1, minWidth: 0 }} />
+            <button className="pill pri" disabled={busy} onClick={bind}>{bound ? 'Изменить' : 'Привязать'}</button>
+          </div>
+          <button className="linkbtn" style={{ alignSelf: 'flex-start', fontSize: 14 }} disabled={busy} onClick={suggest}>
+            Найти в справочнике по названию</button>
           {hints && !!hints.length && (
-            <div style={{ marginTop: 8, maxHeight: 160, overflow: 'auto' }}>
+            <div style={{ maxHeight: 180, overflow: 'auto', display: 'grid', gap: 4 }}>
               {hints.map(h => (
-                <button key={h.barcode} className="btn sm" style={{ display: 'block', width: '100%', textAlign: 'left', marginBottom: 4 }}
+                <button key={h.barcode} className="btn sm" style={{ textAlign: 'left' }}
                   onClick={() => setBc(h.barcode)}>
                   {h.name} <span className="muted">· {h.barcode}{h.category ? ` · ${h.category}` : ''}</span>
                 </button>
               ))}
             </div>
           )}
-
-          <div className="row" style={{ marginTop: 10, gap: 8 }}>
-            <button className={'btn sm' + (r.proposed && !bound ? '' : ' pri')} disabled={busy} onClick={bind}>{bound ? 'Изменить код' : 'Привязать'}</button>
-            {bound
-              ? <button className="btn sm" disabled={busy} onClick={unbind}>Отвязать</button>
-              : <button className="btn sm" disabled={busy} onClick={reject}>Не товар</button>}
-          </div>
         </>
       )}
+
+      {menu && <ActionMenu title={r.raw_name} onClose={() => setMenu(false)} items={bound
+        ? [{ label: 'Отвязать штрихкод', icon: Icon.x, bad: true, onClick: unbind }]
+        : [{ label: 'Не товар — мусор из распознавания', icon: Icon.trash, bad: true, onClick: reject }]} />}
     </div>
   )
 }

@@ -1690,7 +1690,7 @@ export default {
         // Иначе «одобрено» появлялось бы сразу и скрывало случай «одобрили, а
         // касса так и не пришла».
         if (pathname === '/api/requests/approve') {
-          const { machine_id, customer, days, terminals } = await request.json()
+          const { machine_id, customer, days, terminals, price, contact, notes } = await request.json()
           const mid = String(machine_id || '').trim().toUpperCase()
           if (!mid) return json({ error: 'Нужен код компьютера' }, 400)
           if (!String(customer || '').trim()) return json({ error: 'Укажите клиента' }, 400)
@@ -1703,18 +1703,30 @@ export default {
           if (live.length) return json({ error: `На этот компьютер уже выпущена лицензия ${live[0].id}` }, 409)
 
           const n = Number(days)
-          const ins = await sbFetch(`${db.url}/rest/v1/licenses`, {
+          const body = {
+            customer: String(customer).trim(),
+            machine_id: mid,
+            expires_at: Number.isFinite(n) && n > 0 ? new Date(Date.now() + n * 86400000).toISOString() : null,
+            terminals: Math.max(1, Number(terminals) || 1),
+            notes: String(notes || '').trim() || 'Одобрено по заявке из панели'
+          }
+          // Цена и телефон — как при выпуске (/api/issue): без них «Ожидается
+          // за 30 дней» в сводке врало, а звонить было некуда. Их колонки
+          // добавлены ALTER-ами позже, поэтому на проекте без них одобрение не
+          // падает, а повторяется без этой пачки — касса важнее цены в списке.
+          const extra = {}
+          const phone = String(contact || '').trim()
+          if (phone) extra.contact = phone
+          const p = price === null || price === '' || price === undefined ? NaN : Number(price)
+          if (Number.isFinite(p) && p >= 0) extra.price = Math.round(p)
+          const insert = (b) => sbFetch(`${db.url}/rest/v1/licenses`, {
             method: 'POST',
             headers: { ...db.headers, Prefer: 'return=representation' },
-            body: JSON.stringify({
-              customer: String(customer).trim(),
-              machine_id: mid,
-              expires_at: Number.isFinite(n) && n > 0 ? new Date(Date.now() + n * 86400000).toISOString() : null,
-              terminals: Math.max(1, Number(terminals) || 1),
-              notes: 'Одобрено по заявке из панели'
-            })
+            body: JSON.stringify(b)
           })
-          if (!ins.ok) return json({ error: `Supabase: ${ins.status} ${await ins.text()}` }, 502)
+          let ins = await insert({ ...body, ...extra })
+          if (!ins.ok && Object.keys(extra).length) ins = await insert(body)
+          if (!ins.ok) return json({ error: await sqlHint(ins, ['contact', 'price']) }, 502)
           const [row] = await ins.json()
           return json({ ok: true, id: row.id, expires_at: row.expires_at })
         }

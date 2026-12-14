@@ -1,12 +1,19 @@
-// Общий справочник штрихкодов: очередь на модерацию (карточки, присланные
-// кассами) и сам каталог с поиском, страницами и массовой сменой категории.
+// Общий справочник штрихкодов. Две очереди «Товаров» живут здесь:
+//   «Новые» (mode='new') — карточки, присланные кассами, на модерации;
+//   «Проверка» (mode='review') — одобренные карточки с пометкой «посмотри»,
+//   разбор по категориям с прогрессом.
+// Поиск по всему каталогу — над обеими очередями, в ноль нажатий: раньше на
+// телефоне он начинался на 39 000 px, под всей очередью.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { api, plural } from '../api'
-import { Modal, toast, confirmDialog, Suggest } from '../ui'
+import { api, plural, fmtDate } from '../api'
+import { Modal, toast, confirmDialog, Suggest, SearchBox, Icon, TopSlot } from '../ui'
 
 const PER_PAGE = 200
 const PEND_PER = 200   // размер страницы очереди — тот же, что limit на сервере
 const key = (r) => r.venue_id + '::' + r.barcode
+const HIDDEN = '\u0000hidden'          // «категория» скрытых с касс в разборе
+const isInternal = (bc) => /^2\d{12}$/.test(String(bc || ''))
+const fmtPrice = (p) => (p == null || p === '' ? null : Number(p).toLocaleString('ru-RU') + ' ₸')
 
 // «Я эту карточку открывал» — личная метка модератора, а не свойство товара:
 // другому вендору она ничего не сказала бы, а писать в облако на каждое
@@ -20,67 +27,110 @@ const seenSave = (set) => {
   try { localStorage.setItem(SEEN_KEY, JSON.stringify([...set].slice(-3000))) } catch { /* приватный режим */ }
 }
 
-// Телефон. За 700px семь колонок перестают помещаться: таблица уезжает вбок,
-// и на экране остаётся один столбец штрихкодов — модерировать нечем.
-function useNarrow() {
-  const q = '(max-width: 700px)'
-  // matchMedia может не быть — смоук-тест рендерит вкладки без настоящего окна.
-  // Нет способа спросить ширину — считаем экран широким: таблица работает
-  // везде, просто на телефоне неудобно, а падение ломает всю вкладку.
-  const mq = () => (typeof window !== 'undefined' && window.matchMedia ? window.matchMedia(q) : null)
-  const [narrow, setNarrow] = useState(() => mq()?.matches ?? false)
-  useEffect(() => {
-    const m = mq()
-    if (!m?.addEventListener) return
-    const on = () => setNarrow(m.matches)
-    m.addEventListener('change', on)
-    return () => m.removeEventListener('change', on)
-  }, [])
-  return narrow
+// Прогресс по категориям перепроверки. Сервер знает только, сколько пометок
+// ОСТАЛОСЬ; «сколько было» запоминаем сами — самое большое число, которое
+// видели у категории. Полоса = разобрано с тех пор, как начали.
+const baseKey = (reason) => 'review_base:' + reason
+const baseLoad = (reason) => {
+  try { return JSON.parse(localStorage.getItem(baseKey(reason)) || '{}') } catch { return {} }
+}
+const baseSave = (reason, b) => {
+  try { localStorage.setItem(baseKey(reason), JSON.stringify(b)) } catch { /* приватный режим */ }
 }
 
-export default function Catalog({ onCounts, onReload }) {
-  const [pending, setPending] = useState(null)   // null — ещё не грузили
-  const [pendTotal, setPendTotal] = useState(null)
-  const [pendPage, setPendPage] = useState(0)
-  const [sel, setSel] = useState(() => new Set())
-  const [similar, setSimilar] = useState({})
-  // Курсор очереди: строка, на которой стоит клавиатура. Разбор сотни карточек
-  // мышью — сотня прицельных попаданий по мелкой кнопке; с клавишами это
-  // «стрелка вниз — A» не глядя.
-  const [cur, setCur] = useState(0)
-  const curRef = useRef(null)
+// Долгое нажатие — режим выбора, как в почте на телефоне. Обычное касание
+// после долгого не срабатывает (иначе строка сразу бы и открылась).
+function useLongPress(onLong) {
+  const t = useRef(null)
+  const fired = useRef(false)
+  const start = useRef(null)
+  const clear = () => { clearTimeout(t.current); t.current = null }
+  return (arg) => ({
+    onTouchStart: (e) => {
+      fired.current = false
+      start.current = { x: e.touches[0].clientX, y: e.touches[0].clientY }
+      t.current = setTimeout(() => { fired.current = true; navigator.vibrate?.(15); onLong(arg) }, 450)
+    },
+    onTouchMove: (e) => {
+      const s = start.current
+      if (s && Math.hypot(e.touches[0].clientX - s.x, e.touches[0].clientY - s.y) > 10) clear()
+    },
+    onTouchEnd: clear,
+    onTouchCancel: clear,
+    onContextMenu: (e) => { if (fired.current) e.preventDefault() },
+    onClickCapture: (e) => { if (fired.current) { e.preventDefault(); e.stopPropagation(); fired.current = false } },
+  })
+}
 
-  const [rows, setRows] = useState(null)
-  const [total, setTotal] = useState(null)
+/** Задачи по одной с ограничением параллельности — для «все по фильтру». */
+async function pool(items, n, fn, onTick) {
+  let i = 0, ok = 0, fail = 0
+  const worker = async () => {
+    while (i < items.length) {
+      const it = items[i++]
+      try { await fn(it); ok++ } catch { fail++ }
+      onTick?.(ok + fail)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(n, items.length) }, worker))
+  return { ok, fail }
+}
+const chunks = (list, n) => Array.from({ length: Math.ceil(list.length / n) }, (_, i) => list.slice(i * n, i * n + n))
+
+export default function Catalog({ mode, narrow, onCounts, onReviewCount, onReload }) {
+  // ── Общее: поиск, фильтры, категории ──────────────────────────────────
   const [q, setQ] = useState('')
-  const [page, setPage] = useState(0)
-  const [listSel, setListSel] = useState(() => new Set())
-  // Разбор мусора: очередь и каталог смотрят по одним и тем же двум признакам —
-  // «только внутренние коды» и «изменено с такого-то дня». Отсюда общий фильтр
-  // на обе таблицы: разбирать удобнее порциями, а не всё сразу сверху вниз.
-  const narrow = useNarrow()
+  const searching = q.trim().length > 0
+  const [internalOnly, setInternalOnly] = useState(false)
+  const [since, setSince] = useState('')
+  const [sort, setSort] = useState('barcode')
+  const [filters, setFilters] = useState(false)
+  const nFilters = (internalOnly ? 1 : 0) + (since ? 1 : 0) + (sort !== 'barcode' ? 1 : 0)
+  const [edit, setEdit] = useState(null)   // {row, pending}
+  const [bulkCat, setBulkCat] = useState(null)   // { barcodes } | null
+  const [catsMgr, setCatsMgr] = useState(false)
+  // Существующие категории — для подсказки: без неё одна и та же категория
+  // заводилась то «Напитки», то «напитки».
+  const [cats, setCats] = useState([])
+  const loadCats = useCallback(() => {
+    api('catalog/categories').then(d => setCats(d.rows || [])).catch(() => {})
+  }, [])
+  useEffect(() => { loadCats() }, [loadCats])
+
   const [seen, setSeen] = useState(seenLoad)
   const markSeen = (r) => setSeen(s => { const n = new Set(s); n.add(key(r)); seenSave(n); return n })
-  // Открыл «править» — значит, разобрал. «Похожие» не в счёт: их жмут, не
-  // читая карточку, и плёнка ложилась бы на то, что ты не разбирал.
-  const openEdit = (r, pending) => { if (pending) markSeen(r); setEdit({ row: r, pending }) }
-
   // Клик по штрихкоду копирует его и считается «разобрал»: код нужен, чтобы
-  // проверить товар в НКТ или в поиске, и это ровно тот момент, когда карточку
-  // смотрят. Карточка при этом гаснет, но с места не двигается — вниз она
-  // уедет при следующей загрузке списка.
+  // проверить товар в НКТ, и это ровно тот момент, когда карточку смотрят.
   const copyCode = (r) => {
     try { navigator.clipboard?.writeText(r.barcode) } catch { /* нет доступа к буферу */ }
     markSeen(r)
     toast.ok(`Скопировано: ${r.barcode}`)
   }
+  // Открыл «править» — значит, разобрал.
+  const openEdit = (r, pending) => { if (pending) markSeen(r); setEdit({ row: r, pending }) }
 
-  // Разобранные — в хвост, но НЕ на лету. Карточка, уезжающая вниз в момент
-  // клика по штрихкоду, выдёргивается из-под глаз: код ещё проверяют в НКТ, а
-  // строки уже нет на месте. Поэтому порядок считается по снимку отметок на
-  // момент загрузки списка: пока разбираешь — ничего не двигается, а при
-  // следующей загрузке разобранное собирается внизу.
+  // onCounts держим в ссылке, а не в зависимостях загрузки: стрелка от
+  // родителя закольцевала бы загрузку через счётчик (уже было).
+  const counts = useRef(onCounts); counts.current = onCounts
+  const rcounts = useRef(onReviewCount); rcounts.current = onReviewCount
+
+  // ── Очередь «Новые» ───────────────────────────────────────────────────
+  const [pending, setPending] = useState(null)   // null — ещё не грузили
+  const [pendTotal, setPendTotal] = useState(null)
+  const [pendPage, setPendPage] = useState(0)
+  const [sel, setSel] = useState(() => new Set())
+  const [allQ, setAllQ] = useState(false)          // выбраны все по фильтру
+  const [similar, setSimilar] = useState({})
+  const [open, setOpen] = useState(null)           // раскрытая строка (телефон)
+  // Курсор очереди (компьютер): «стрелка вниз — A» не глядя.
+  const [cur, setCur] = useState(0)
+  const curRef = useRef(null)
+  const [selMode, setSelMode] = useState(false)    // режим выбора на телефоне
+  const [progress, setProgress] = useState(null)   // «Одобряю 120 из 1450…»
+
+  // Разобранные — в хвост, но НЕ на лету: карточка, уезжающая вниз в момент
+  // клика по штрихкоду, выдёргивается из-под глаз. Порядок — по снимку отметок
+  // на момент загрузки.
   const seenRef = useRef(seen); seenRef.current = seen
   const [orderSeen, setOrderSeen] = useState(() => new Set())
   const view = useMemo(() => {
@@ -89,92 +139,17 @@ export default function Catalog({ onCounts, onReload }) {
       .sort((a, b) => (orderSeen.has(key(a.r)) - orderSeen.has(key(b.r))) || a.i - b.i)
       .map(x => x.r)
   }, [pending, orderSeen])
-  const [internalOnly, setInternalOnly] = useState(false)
-  // Перепроверка одобренных (ревизия 13.12.2026): '' — весь каталог, 'any' —
-  // всё с пометкой, иначе одна причина. Помеченные карточки по-прежнему
-  // уходят на кассы — пометка только для вендора.
-  const [review, setReview] = useState('')
-  const [reviewCounts, setReviewCounts] = useState(null)
-  // Разбор группами: категории с числом помеченных; null — все категории.
-  const [revCat, setRevCat] = useState(null)
-  const [revCats, setRevCats] = useState(null)
-  const loadRevCats = useCallback(() => {
-    if (!review) { setRevCats(null); return }
-    api('catalog/reviewCategories', { review }).then(d => setRevCats(d.rows || [])).catch(() => setRevCats(null))
-  }, [review])
-  useEffect(() => { loadRevCats() }, [loadRevCats])
-  const [reviewErr, setReviewErr] = useState(null)
-  const loadReviewCounts = useCallback(() => {
-    api('catalog/reviewCounts')
-      .then(d => { setReviewCounts(d.counts || null); setReviewErr(null) })
-      .catch(e => setReviewErr(e.message))
-  }, [])
-  useEffect(() => { loadReviewCounts() }, [loadReviewCounts])
-  const [since, setSince] = useState('')
-  const [sort, setSort] = useState('barcode')
 
-  const [edit, setEdit] = useState(null)   // {row, pending}
-  const [bulkCat, setBulkCat] = useState(false)
-  const [catsMgr, setCatsMgr] = useState(false)
-  // Существующие категории — один запрос на открытие вкладки. Без подсказки
-  // одна и та же категория заводилась то «Напитки», то «напитки»: попасть в
-  // уже заведённое название было нечем, а список их не показывал нигде.
-  const [cats, setCats] = useState([])
-
-  // onCounts держим в ссылке, а не в зависимостях загрузки. Иначе стоит
-  // родителю передать стрелку прямо в JSX — и загрузка начинает перезапускать
-  // сама себя по кругу: запрос → счётчик → перерисовка → новая функция →
-  // запрос. Один раз это уже вылилось в бесконечный поток запросов к базе.
-  const counts = useRef(onCounts)
-  counts.current = onCounts
   const loadPending = useCallback(async () => {
+    if (mode !== 'new') return
     try {
       const d = await api('catalog/pending', { internalOnly, since, page: pendPage })
-      setPending(d.rows || []); setPendTotal(d.total ?? null); setSimilar({}); setSel(new Set()); setCur(0)
-      // Снимок отметок берём здесь: дальше он не меняется, и список стоит на
-      // месте, пока с ним работают.
+      setPending(d.rows || []); setPendTotal(d.total ?? null); setSimilar({}); setSel(new Set()); setAllQ(false); setCur(0)
       setOrderSeen(new Set(seenRef.current))
       counts.current?.(d.total ?? (d.rows || []).length)
     } catch (e) { toast.err(e.message) }
-  }, [internalOnly, since, pendPage])
-
-  // Запрос на каждую букву возвращался вразнобой: в таблице оказывались
-  // результаты позапрошлого запроса. Задержка + счётчик отсекают устаревшие.
-  const seq = useRef(0)
-  const loadList = useCallback(async () => {
-    const my = ++seq.current
-    try {
-      const d = await api('catalog/list', { q, page, internalOnly, since, sort, review,
-        ...(review && revCat !== null ? { category: revCat } : {}) })
-      if (my !== seq.current) return
-      setRows(d.rows || []); setTotal(d.total ?? null)
-    } catch (e) { if (my === seq.current) toast.err(e.message) }
-  }, [q, page, internalOnly, since, sort, review, revCat])
-
-  // Сколько карточек открытой категории перепроверки уже прошло перед глазами
-  // (на любых её страницах). «Всё верно — вся категория» снимает пометку
-  // разом со всех — подтверждение должно говорить, сколько из них не видели.
-  const [revSeen, setRevSeen] = useState(() => new Set())
-  useEffect(() => { setRevSeen(new Set()) }, [review, revCat])
-  useEffect(() => {
-    if (!review || revCat === null || !rows) return
-    // Только строки этой категории: после переключения чипа на экране ещё
-    // секунду стоит прежний список.
-    const mine = rows.filter(r => (r.category || '') === revCat)
-    if (mine.length) setRevSeen(s => { const n = new Set(s); mine.forEach(r => n.add(r.barcode)); return n })
-  }, [rows, review, revCat])
-
+  }, [mode, internalOnly, since, pendPage])
   useEffect(() => { loadPending() }, [loadPending])
-  // Список категорий перечитываем и после сохранения карточки: заведённая
-  // только что категория иначе не появлялась в подсказке до перезагрузки
-  // вкладки — и её заводили второй раз в другом написании.
-  const loadCats = useCallback(() => {
-    api('catalog/categories').then(d => setCats(d.rows || [])).catch(() => {})
-  }, [])
-  useEffect(() => { loadCats() }, [loadCats])
-  useEffect(() => { const t = setTimeout(loadList, 300); return () => clearTimeout(t) }, [loadList])
-  // Кнопка «Обновить» в шапке должна перечитывать ИМЕННО эту вкладку.
-  useEffect(() => { onReload?.(() => () => { loadPending(); loadList() }) }, [loadPending, loadList, onReload])
 
   const loadSimilar = useCallback(async (r) => {
     const k = key(r)
@@ -184,28 +159,17 @@ export default function Catalog({ onCounts, onReload }) {
       setSimilar(s => ({ ...s, [k]: { rows: d.rows || [] } }))
     } catch (e) { setSimilar(s => ({ ...s, [k]: { rows: [], error: e.message } })) }
   }, [])
-
-  const showSimilar = (r) => {
-    const k = key(r)
-    if (similar[k]) { setSimilar(s => { const n = { ...s }; delete n[k]; return n }); return }
-    loadSimilar(r)
-  }
-
-  // «Похожие» для строки под курсором — сами. Раньше на каждой карточке надо
-  // было нажать «≈ похожие», чтобы понять, не заведено ли это вчера под другим
-  // именем; при разборе очереди это нажатие на каждую строку. Грузим только
-  // одну — ту, на которую смотрят, а не двести сразу.
-  const focused = view[cur]
+  // «Похожие» — сами, но только для строки, на которую смотрят (курсор или
+  // раскрытая), а не для двухсот сразу.
+  const focused = narrow ? view.find(r => key(r) === open) : view[cur]
   useEffect(() => {
-    if (!focused) return
-    if (similar[key(focused)]) return
+    if (!focused || !focused.name || similar[key(focused)]) return
     const t = setTimeout(() => loadSimilar(focused), 250)
     return () => clearTimeout(t)
   }, [focused, similar, loadSimilar])
 
   // Вернуть карточку туда, откуда её только что убрали. Одобрение снимается
-  // на сервере, отклонение (DELETE) восстанавливается из строки, которая всё
-  // ещё лежит в браузере, — и возвращается в очередь, а не в каталог.
+  // на сервере, отклонение (DELETE) восстанавливается из строки в браузере.
   const undoDecide = async (r, action) => {
     try {
       if (action === 'approve') await api('catalog/unapprove', { venue_id: r.venue_id, barcode: r.barcode })
@@ -214,77 +178,83 @@ export default function Catalog({ onCounts, onReload }) {
         category: r.category, price: r.price, unit: r.unit, status: 'pending',
       })
       toast.ok('Возвращено в очередь')
-      loadPending(); loadList()
+      loadPending()
     } catch (e) { toast.err(e.message) }
   }
 
   const decide = async (r, action) => {
-    // Спрашиваем только там, где вернуть нечем: отклонение — это DELETE, и
-    // восстановить строку можно лишь из данных, которые есть в браузере. Есть
-    // название — предложим «Отменить» в тосте, и лишний вопрос не нужен.
+    // Спрашиваем только там, где вернуть нечем: отклонение — это DELETE.
     const undoable = !!String(r.name || '').trim()
     if (action === 'reject' && !undoable && !await confirmDialog({
-      title: 'Отклонить карточку',
+      title: 'Удалить карточку',
       message: `«${r.barcode}» без названия — вернуть её будет нечем.`,
-      confirmText: 'Отклонить',
+      confirmText: 'Удалить',
     })) return
     try {
       await api('catalog/' + action, { venue_id: r.venue_id, barcode: r.barcode })
-      const word = action === 'approve' ? 'Одобрено' : 'Отклонено'
+      const word = action === 'approve' ? 'Одобрено' : 'Удалено'
       if (action === 'approve' || undoable) toast.undo(word, () => undoDecide(r, action))
       else toast.ok(word)
-      // Строку убираем на месте, а не перечитываем очередь. При разборе с
-      // клавиатуры перезагрузка после каждой карточки сбрасывала бы курсор в
-      // начало и заново гоняла двести строк — работать стало бы медленнее, чем
-      // мышью. Курсор остаётся на том же месте: под ним оказывается следующая.
+      // Строку убираем на месте, а не перечитываем очередь: курсор остаётся,
+      // под ним оказывается следующая.
       const k = key(r)
       setPending(p => (p || []).filter(x => key(x) !== k))
       setPendTotal(t => (typeof t === 'number' ? Math.max(0, t - 1) : t))
       setSel(s => { const n = new Set(s); n.delete(k); return n })
       counts.current?.((pendTotal ?? 1) - 1)
-      if (action === 'approve') loadList()
     } catch (e) { toast.err(e.message) }
   }
 
-  const bulk = async (action) => {
-    const items = (pending || []).filter(r => sel.has(key(r)))
-    if (!items.length) return
-    if (action === 'reject' && !await confirmDialog({
-      title: 'Отклонить выбранные',
-      message: `Заявок будет отклонено: ${items.length}.`,
-      confirmText: 'Отклонить',
-    })) return
-    const res = await Promise.allSettled(
-      items.map(r => api('catalog/' + action, { venue_id: r.venue_id, barcode: r.barcode })))
-    const ok = res.filter(x => x.status === 'fulfilled').length
-    const word = action === 'approve' ? 'Одобрено' : 'Отклонено'
-    // Частичный успех обязан быть виден: молчаливое «готово» после половины
-    // ошибок — худший исход массовой операции.
-    if (ok === items.length) toast.ok(`${word}: ${ok}`)
-    else toast.err(`${word}: ${ok}, ошибок: ${items.length - ok}`)
-    // Частичный успех: что не прошло — осталось в очереди, поэтому при ошибках
-    // перечитываем список честно, а на полном успехе убираем строки на месте.
-    if (ok === items.length) {
-      const gone = new Set(items.map(key))
-      setPending(p => (p || []).filter(x => !gone.has(key(x))))
-      setPendTotal(t => (typeof t === 'number' ? Math.max(0, t - ok) : t))
-      setSel(new Set())
-      counts.current?.(Math.max(0, (pendTotal ?? ok) - ok))
-    } else loadPending()
-    if (action === 'approve') loadList()
+  // Все карточки очереди по текущему фильтру — постранично, как их отдаёт сервер.
+  const fetchAllPending = async () => {
+    const out = []
+    for (let p = 0; p < 60; p++) {
+      const d = await api('catalog/pending', { internalOnly, since, page: p })
+      out.push(...(d.rows || []))
+      if ((d.rows || []).length < PEND_PER || (d.total != null && out.length >= d.total)) break
+    }
+    return out
   }
 
-  // Клавиши разбора очереди: ↑↓ — по строкам, A — одобрить, D — пометить на
-  // отклонение, пробел — отметить. Отклонение НЕ мгновенное намеренно: одобрить
-  // можно передумать (карточка потом видна в каталоге и удаляется оттуда), а
-  // «отклонить» — это DELETE навсегда. Поэтому D копит выбор, а спрашиваем один
-  // раз на всю пачку кнопкой «Отклонить выбранные».
+  const bulk = async (action) => {
+    let items = allQ ? null : (pending || []).filter(r => sel.has(key(r)))
+    const n = allQ ? pendTotal : items.length
+    if (!n) return
+    // Удаление — DELETE без возврата, а «все по фильтру» — больше, чем видно:
+    // в обоих случаях вопрос называет число.
+    if ((action === 'reject' || allQ) && !await confirmDialog({
+      title: action === 'reject' ? 'Удалить выбранные' : 'Одобрить все по фильтру',
+      message: action === 'reject'
+        ? `Карточек будет удалено: ${n}. Вернуть их будет нечем.`
+        : `Будет одобрено ${n} ${plural(n, ['карточка', 'карточки', 'карточек'])} — больше, чем видно на странице.`,
+      confirmText: action === 'reject' ? 'Удалить' : 'Одобрить',
+    })) return
+    const word = action === 'approve' ? 'Одобряю' : 'Удаляю'
+    try {
+      setProgress(`${word}…`)
+      if (!items) items = await fetchAllPending()
+      const res = await pool(items, 6, r => api('catalog/' + action, { venue_id: r.venue_id, barcode: r.barcode }),
+        (done) => setProgress(`${word}: ${done} из ${items.length}…`))
+      const done = action === 'approve' ? 'Одобрено' : 'Удалено'
+      // Частичный успех обязан быть виден: молчаливое «готово» после половины
+      // ошибок — худший исход массовой операции.
+      if (!res.fail) toast.ok(`${done}: ${res.ok}`)
+      else toast.err(`${done}: ${res.ok}, ошибок: ${res.fail}`)
+    } catch (e) { toast.err(e.message) }
+    setProgress(null); setSelMode(false)
+    loadPending()
+  }
+
+  // Клавиши разбора очереди: ↑↓ — по строкам, A — одобрить, D/X/пробел —
+  // выбрать. Удаление НЕ мгновенное намеренно: «удалить» — это DELETE
+  // навсегда, поэтому D копит выбор, а спрашиваем один раз на всю пачку.
   useEffect(() => {
-    if (!view.length || edit || bulkCat) return
+    if (mode !== 'new' || narrow || searching || !view.length || edit || bulkCat || filters) return
     const onKey = (e) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return
       const t = e.target
       if (t && /^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName)) return
+      if (document.querySelector('.backdrop')) return
       const last = view.length - 1
       const k = e.key.toLowerCase()
       if (e.key === 'ArrowDown') { e.preventDefault(); setCur(c => Math.min(c + 1, last)) }
@@ -293,7 +263,7 @@ export default function Catalog({ onCounts, onReload }) {
         e.preventDefault()
         const r = view[Math.min(cur, last)]
         if (r) decide(r, 'approve')
-      } else if (k === 'd' || k === 'в' || e.key === ' ') {
+      } else if (k === 'd' || k === 'в' || k === 'x' || k === 'ч' || e.key === ' ') {
         e.preventDefault()
         const r = view[Math.min(cur, last)]
         if (!r) return
@@ -305,453 +275,662 @@ export default function Catalog({ onCounts, onReload }) {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   })
-
-  // Строка под курсором должна быть на экране — иначе «стрелка вниз» уводит
-  // разбор за нижний край и приходится доскроливать мышью.
+  // Строка под курсором должна быть на экране.
   useEffect(() => { curRef.current?.scrollIntoView({ block: 'nearest' }) }, [cur, pending])
 
+  // ── Каталог: поиск и категория перепроверки ───────────────────────────
+  const [rows, setRows] = useState(null)
+  const [total, setTotal] = useState(null)
+  const [page, setPage] = useState(0)
+  const [listSel, setListSel] = useState(() => new Set())
+  const [allL, setAllL] = useState(false)
+  const [reviewCounts, setReviewCounts] = useState(null)
+  const [reviewErr, setReviewErr] = useState(null)
+  // Причина пометки: 'any' — все, иначе одна; выбирается в «Фильтрах».
+  const [reason, setReason] = useState('any')
+  const [revCats, setRevCats] = useState(null)
+  const [revCat, setRevCat] = useState(null)       // null — список категорий
+  const [base, setBase] = useState(() => baseLoad('any'))
+  const [done, setDone] = useState(() => new Set())   // ✓ в этой категории — остаются на месте
+  const [revSeen, setRevSeen] = useState(() => new Set())
+  const [help, setHelp] = useState(false)
+  const inCat = mode === 'review' && revCat !== null && !searching
+  const hiddenCat = revCat === HIDDEN
+
+  const loadReviewCounts = useCallback(() => {
+    if (mode !== 'review') return
+    api('catalog/reviewCounts')
+      .then(d => { setReviewCounts(d.counts || null); setReviewErr(null); rcounts.current?.(d.counts?.any ?? 0) })
+      .catch(e => setReviewErr(e.message))
+  }, [mode])
+  useEffect(() => { loadReviewCounts() }, [loadReviewCounts])
+  const loadRevCats = useCallback(() => {
+    if (mode !== 'review') return
+    api('catalog/reviewCategories', { review: reason }).then(d => {
+      const list = d.rows || []
+      setRevCats(list)
+      // Запоминаем «сколько было» для полосы прогресса.
+      setBase(() => {
+        const b = baseLoad(reason)
+        for (const c of list) b[c.category || ''] = Math.max(b[c.category || ''] || 0, Number(c.cnt) || 0)
+        baseSave(reason, b)
+        return b
+      })
+    }).catch(() => setRevCats(null))
+  }, [mode, reason])
+  useEffect(() => { loadRevCats() }, [loadRevCats])
+
+  // Запрос на каждую букву возвращался вразнобой: задержка + счётчик
+  // отсекают устаревшие ответы.
+  const seq = useRef(0)
+  const listParams = useCallback((p) => searching
+    ? { q, page: p, internalOnly, since, sort }
+    : { page: p, internalOnly, since, sort, review: hiddenCat ? 'hidden' : reason, ...(hiddenCat ? {} : { category: revCat }) },
+  [searching, q, internalOnly, since, sort, hiddenCat, reason, revCat])
+  const loadList = useCallback(async () => {
+    if (!searching && !inCat) { setRows(null); return }
+    const my = ++seq.current
+    try {
+      const d = await api('catalog/list', listParams(page))
+      if (my !== seq.current) return
+      setRows(d.rows || []); setTotal(d.total ?? null)
+    } catch (e) { if (my === seq.current) toast.err(e.message) }
+  }, [searching, inCat, listParams, page])
+  useEffect(() => { const t = setTimeout(loadList, searching ? 300 : 0); return () => clearTimeout(t) }, [loadList])
+  useEffect(() => { setPage(0); setListSel(new Set()); setAllL(false) }, [q, revCat, reason])
+  useEffect(() => { setDone(new Set()); setRevSeen(new Set()) }, [revCat, reason])
+
+  // «Просмотрено» — строки, которые побывали на экране, а не просто
+  // загрузились: страница в 200 строк ещё не значит, что их видели.
+  useEffect(() => {
+    if (!inCat || !rows?.length || typeof IntersectionObserver === 'undefined') return
+    const io = new IntersectionObserver((es) => {
+      const fresh = es.filter(e => e.isIntersecting).map(e => e.target.dataset.bc)
+      if (fresh.length) setRevSeen(s => { const n = new Set(s); fresh.forEach(b => n.add(b)); return n })
+    }, { threshold: 0.6 })
+    document.querySelectorAll('[data-bc]').forEach(el => io.observe(el))
+    return () => io.disconnect()
+  }, [inCat, rows])
+
+  // Шапка «Обновить» перечитывает именно эту вкладку.
+  useEffect(() => {
+    onReload?.(() => () => { loadPending(); loadList(); loadReviewCounts(); loadRevCats() })
+  }, [loadPending, loadList, loadReviewCounts, loadRevCats, onReload])
+
+  const afterList = () => { setListSel(new Set()); setAllL(false); setSelMode(false); loadList(); loadReviewCounts(); loadRevCats() }
+
+  // Все штрихкоды списка по текущему фильтру — для «Выбрать все N».
+  const fetchAllList = async () => {
+    const out = new Set()
+    for (let p = 0; p < 60; p++) {
+      const d = await api('catalog/list', listParams(p))
+      const got = d.rows || []
+      got.forEach(r => out.add(r.barcode))
+      if (!got.length) break
+    }
+    return [...out]
+  }
+  const pickedList = async () => (allL ? fetchAllList() : [...listSel])
+
+  // Массовые действия по штрихкоду идут пачками по 500 — это предел воркера.
+  const runChunks = async (label, list, fn) => {
+    let n = 0
+    setProgress(`${label}…`)
+    try {
+      for (const part of chunks(list, 500)) {
+        const d = await fn(part)
+        n += d?.count ?? part.length
+        setProgress(`${label}: ${n} из ${list.length}…`)
+      }
+      return n
+    } finally { setProgress(null) }
+  }
   const bulkDelete = async () => {
-    const list = [...listSel]
-    if (!list.length) return
+    const count = allL ? total : listSel.size
     if (!await confirmDialog({
       title: 'Удалить из общего справочника',
-      message: `Карточек будет удалено: ${list.length}. Удаление идёт по штрихкоду — во всех заведениях сразу, как и смена категории.`,
+      message: `Карточек будет удалено: ${count}. Удаление идёт по штрихкоду — во всех заведениях сразу, как и смена категории.`,
       confirmText: 'Удалить',
     })) return
     try {
-      const d = await api('catalog/bulkDelete', { barcodes: list })
-      toast.ok(`Удалено: ${d.count}`)
-      setListSel(new Set()); loadList(); loadReviewCounts(); loadRevCats()
+      const list = await pickedList()
+      const n = await runChunks('Удаляю', list, part => api('catalog/bulkDelete', { barcodes: part }))
+      toast.ok(`Удалено: ${n}`); afterList()
+    } catch (e) { toast.err(e.message) }
+  }
+  const reviewOkSel = async () => {
+    try {
+      const list = await pickedList()
+      const n = await runChunks('Снимаю пометку', list, part => api('catalog/reviewOk', { barcodes: part, review: reason }))
+      toast.ok(`Проверено: ${n}`); afterList()
+    } catch (e) { toast.err(e.message) }
+  }
+  const unhideSel = async () => {
+    try {
+      const list = await pickedList()
+      const n = await runChunks('Возвращаю', list, part => api('catalog/unhide', { barcodes: part }))
+      toast.ok(`Возвращено на кассы: ${n}`); afterList()
+    } catch (e) { toast.err(e.message) }
+  }
+  const openBulkCat = async () => {
+    try { setBulkCat({ barcodes: await pickedList() }) } catch (e) { toast.err(e.message) }
+  }
+
+  // ✓ на строке: пометка снимается сразу, строка остаётся на месте с
+  // галочкой — список не прыгает под пальцем.
+  const okOne = async (r) => {
+    try {
+      if (hiddenCat) await api('catalog/unhide', { barcodes: [r.barcode] })
+      else await api('catalog/reviewOk', { barcodes: [r.barcode], review: reason })
+      setDone(s => new Set(s).add(r.barcode))
+      setRevSeen(s => new Set(s).add(r.barcode))
+    } catch (e) { toast.err(e.message) }
+  }
+  // Сменить категорию одной карточке: это тоже разбор — пометка снимается.
+  const [catFor, setCatFor] = useState(null)
+  const setOneCat = async (r, category) => {
+    try {
+      await api('catalog/bulkCategory', { barcodes: [r.barcode], category })
+      if (!hiddenCat) await api('catalog/reviewOk', { barcodes: [r.barcode], review: reason }).catch(() => {})
+      setRows(rs => (rs || []).map(x => x.barcode === r.barcode ? { ...x, category } : x))
+      setDone(s => new Set(s).add(r.barcode))
+      toast.ok(`«${r.name}» → ${category}`)
+      loadCats()
     } catch (e) { toast.err(e.message) }
   }
 
-  // «Всё верно» — снять пометку «на проверку» у выбранных.
-  const reviewOk = async () => {
-    const list = [...listSel]
-    if (!list.length) return
-    try {
-      const d = await api('catalog/reviewOk', { barcodes: list, review })
-      toast.ok(`Проверено: ${d.count}`)
-      setListSel(new Set()); loadList(); loadReviewCounts(); loadRevCats()
-    } catch (e) { toast.err(e.message) }
-  }
-  // Вся категория разом — после того как просмотрел её список глазами.
+  // «Остальные — всё верно» можно нажать сразу, но вопрос называет, сколько
+  // из них вы не видели: над списком кнопка звала одобрить сотни карточек, не
+  // взглянув ни на одну.
+  const catCnt = Number(hiddenCat ? (reviewCounts?.hidden ?? total ?? 0)
+    : (revCats || []).find(x => (x.category || '') === (revCat || ''))?.cnt ?? total ?? 0)
+  const rest = Math.max(0, catCnt - done.size)
+  const unseen = Math.max(0, rest - [...revSeen].filter(b => !done.has(b)).length)
   const reviewOkCategory = async () => {
-    const c = (revCats || []).find(x => x.category === revCat)
     const label = revCat || 'без категории'
-    const cnt = c?.cnt
-    const unseen = cnt ? Math.max(0, cnt - revSeen.size) : 0
     if (!await confirmDialog({
-      title: 'Вся категория проверена?',
-      message: `«${label}»: снять пометку «${review === 'any' ? 'на проверке' : review}» у ${cnt ? `${cnt} ${plural(cnt, ['карточки', 'карточек', 'карточек'])}` : 'всех карточек'}.`
-        + (cnt ? ` Просмотрено ${Math.min(revSeen.size, cnt)} из ${cnt}` + (unseen ? ` — ${unseen} вы не видели.` : '.') : '')
+      title: 'Остальные — всё верно?',
+      message: `«${label}»: снять пометку «${reason === 'any' ? 'на проверке' : reason}» у ${rest} ${plural(rest, ['карточки', 'карточек', 'карточек'])}.`
+        + (unseen ? ` ${unseen} из них вы не видели.` : ' Все они прошли перед глазами.')
         + ' Карточки остаются на кассах как есть.',
-      confirmText: 'Всё верно',
+      confirmText: unseen ? `Да, все ${rest}` : 'Всё верно',
     })) return
     try {
-      const d = await api('catalog/reviewOk', { review, category: revCat })
+      const d = await api('catalog/reviewOk', { review: reason, category: revCat })
       toast.ok(`Проверено: ${d.count}`)
-      setListSel(new Set()); setRevCat(null); setPage(0); loadList(); loadReviewCounts(); loadRevCats()
+      setRevCat(null); afterList()
     } catch (e) { toast.err(e.message) }
   }
-  const unhide = async () => {
-    const list = [...listSel]
-    if (!list.length) return
-    try {
-      const d = await api('catalog/unhide', { barcodes: list })
-      toast.ok(`Возвращено на кассы: ${d.count}`)
-      setListSel(new Set()); loadList(); loadReviewCounts(); loadRevCats()
-    } catch (e) { toast.err(e.message) }
-  }
-  const pickPage = (on) => setListSel(s => {
-    const n = new Set(s)
-    ;(rows || []).forEach(r => on ? n.add(r.barcode) : n.delete(r.barcode))
-    return n
-  })
 
-  const pages = Math.max(1, Math.ceil((total || 0) / PER_PAGE))
-  const revCnt = (revCats || []).find(x => x.category === revCat)?.cnt ?? 0
+  // ── Режим выбора ──────────────────────────────────────────────────────
+  const listMode = searching || inCat
+  const selCount = listMode ? (allL ? total : listSel.size) : (allQ ? pendTotal : sel.size)
+  const selecting = narrow ? (selMode || selCount > 0) : selCount > 0
+  const shownRows = listMode ? (rows || []) : view
+  const pageAll = shownRows.length > 0 && (listMode
+    ? shownRows.every(r => listSel.has(r.barcode)) : shownRows.every(r => sel.has(key(r))))
+  const fullTotal = listMode ? total : pendTotal
+  const clearSel = () => { setSel(new Set()); setListSel(new Set()); setAllQ(false); setAllL(false); setSelMode(false) }
+  const togglePage = () => {
+    if (listMode) { setAllL(false); setListSel(pageAll ? new Set() : new Set(shownRows.map(r => r.barcode))) }
+    else { setAllQ(false); setSel(pageAll ? new Set() : new Set(shownRows.map(key))) }
+  }
+  const toggleOne = (r) => {
+    if (listMode) { setAllL(false); setListSel(s => { const n = new Set(s); n.has(r.barcode) ? n.delete(r.barcode) : n.add(r.barcode); return n }) }
+    else { setAllQ(false); const k = key(r); setSel(s => { const n = new Set(s); n.has(k) ? n.delete(k) : n.add(k); return n }) }
+  }
+  const isSel = (r) => (listMode ? (allL || listSel.has(r.barcode)) : (allQ || sel.has(key(r))))
+  const long = useLongPress((r) => { setSelMode(true); if (!isSel(r)) toggleOne(r) })
+
+  const big = narrow ? ' grow big' : ''
+  const fmtN = (n) => (n ? Number(n).toLocaleString('ru-RU') : '')
+  const selectAllBar = selecting && pageAll && fullTotal > shownRows.length && (
+    <div className="plate mut" style={{ marginBottom: 10, fontSize: 14 }}>
+      {(listMode ? allL : allQ)
+        ? <>Выбраны все {fmtN(fullTotal)} по фильтру. <button className="linkbtn" onClick={clearSel}>Снять выбор</button></>
+        : <>Выбрана вся страница — {shownRows.length}.{' '}
+            <button className="linkbtn" style={{ fontWeight: 700 }} onClick={() => (listMode ? setAllL(true) : setAllQ(true))}>
+              Выбрать все {fmtN(fullTotal)} по фильтру</button></>}
+    </div>
+  )
+
+  const selTop = selecting && narrow && (
+    <TopSlot>
+      <div className="selbar">
+        <button className="ib sm no" aria-label="Выйти из выбора" onClick={clearSel}>{Icon.x}</button>
+        <b>Выбрано {selCount || 0}</b>
+        <button className="linkbtn spacer" style={{ fontSize: 15 }} onClick={togglePage}>
+          {pageAll ? 'Снять все' : `Все ${shownRows.length}`}</button>
+      </div>
+    </TopSlot>
+  )
+
+  const actbar = progress ? (
+    <div className="actbar"><span className="muted2">{progress}</span></div>
+  ) : selecting ? (
+    <div className="actbar">
+      {!narrow && <b style={{ flex: '0 0 auto' }}>Выбрано {selCount}</b>}
+      {!narrow && fullTotal > shownRows.length && !(listMode ? allL : allQ) && (
+        <button className="linkbtn" onClick={() => { if (!pageAll) togglePage(); listMode ? setAllL(true) : setAllQ(true) }}>
+          Выбрать все {fmtN(fullTotal)} по фильтру</button>
+      )}
+      {!narrow && <span className="spacer" />}
+      {!listMode && <>
+        <button className={'pill pri' + big} disabled={!selCount} onClick={() => bulk('approve')}>{Icon.check}Одобрить {fmtN(selCount)}</button>
+        <button className={'pill bad' + (narrow ? ' big' : '')} disabled={!selCount} onClick={() => bulk('reject')}>Удалить {fmtN(selCount)}</button>
+      </>}
+      {listMode && <>
+        {inCat && hiddenCat && <button className={'pill pri' + big} disabled={!selCount} onClick={unhideSel}>Вернуть на кассы</button>}
+        {inCat && !hiddenCat && <button className={'pill pri' + big} disabled={!selCount} onClick={reviewOkSel}>{Icon.check}Всё верно {fmtN(selCount)}</button>}
+        <button className={'pill' + (narrow ? ' big' : '')} disabled={!selCount} onClick={openBulkCat}>{narrow ? 'Категория' : 'Сменить категорию'}</button>
+        <button className={'pill bad' + (narrow ? ' big' : '')} disabled={!selCount} onClick={bulkDelete}>Удалить {fmtN(selCount)}</button>
+      </>}
+      {!narrow && <button className="pill" onClick={clearSel}>Снять</button>}
+    </div>
+  ) : null
+
+  // ── Отрисовка ─────────────────────────────────────────────────────────
+  const searchBar = (
+    <div className="row" style={{ gap: 8, flexWrap: 'nowrap', marginBottom: 10 }}>
+      <SearchBox value={q} onChange={setQ} placeholder="Весь каталог: название или штрихкод" />
+      <button className="ib" aria-label="Фильтры" title="Фильтры" onClick={() => setFilters(true)}>
+        {Icon.filter}{nFilters > 0 && <span className="badge">{nFilters}</span>}
+      </button>
+    </div>
+  )
+
+  let body
+  if (searching) {
+    body = (
+      <>
+        <div className="row" style={{ margin: '0 2px 8px' }}>
+          <span className="muted2">Каталог{total != null ? ` · найдено ≈${total.toLocaleString('ru-RU')}` : ''}</span>
+          <button className="linkbtn spacer" onClick={() => setEdit({ row: null })}>+ Добавить штрихкод</button>
+        </div>
+        {selectAllBar}
+        <CatRows rows={rows} narrow={narrow} selecting={selecting} isSel={isSel} toggleOne={toggleOne} long={long}
+          onEdit={(r) => setEdit({ row: r })} status />
+        <Pager page={page} setPage={setPage} total={total} per={PER_PAGE} />
+      </>
+    )
+  } else if (mode === 'new') {
+    body = (
+      <>
+        <div className="row" style={{ margin: '0 2px 8px' }}>
+          <span className="muted2">{pendTotal != null ? `${pendTotal.toLocaleString('ru-RU')} ${plural(pendTotal, ['новая', 'новых', 'новых'])} · сначала свежие` : ''}</span>
+          <span className="muted2 spacer">
+            {narrow
+              ? (!selecting && view.length > 0 && <button className="linkbtn" onClick={() => setSelMode(true)}>Выбрать</button>)
+              : '↑↓ — по строкам · A — одобрить · D, X — выбрать'}
+          </span>
+        </div>
+        {selectAllBar}
+        {pending === null ? <div className="empty">Загрузка…</div>
+          : !pending.length ? <div className="empty">Новых карточек нет — очередь пуста</div>
+          : narrow ? (
+            <div className="list">
+              {view.map(r => {
+                const k = key(r)
+                return <QueueRow key={k} r={r} sim={similar[k]} seen={seen.has(k)} open={open === k}
+                  selecting={selecting} sel={isSel(r)} long={long(r)}
+                  onTap={() => (selecting ? toggleOne(r) : setOpen(o => (o === k ? null : k)))}
+                  onDecide={(a) => decide(r, a)} onCopy={() => copyCode(r)} onEdit={() => openEdit(r, true)} />
+              })}
+            </div>
+          ) : (
+            <div className="card" style={{ padding: '10px 4px 4px' }}>
+              <div className="tablewrap">
+                <table className="dense">
+                  <thead>
+                    <tr>
+                      <th style={{ width: 34 }}>
+                        <input type="checkbox" style={{ width: 'auto' }} aria-label="Выбрать страницу"
+                          checked={pageAll} onChange={togglePage} />
+                      </th>
+                      <th>Название</th><th>Штрихкод</th><th>Категория</th><th className="num">Цена</th><th /><th />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {view.map((r, i) => {
+                      const k = key(r), sim = similar[k]
+                      return [
+                        <tr key={k} ref={i === cur ? curRef : null} onClick={() => setCur(i)}
+                          className={(seen.has(k) ? 'seen ' : '') + (isSel(r) ? 'on' : '')}
+                          style={i === cur ? { boxShadow: 'inset 3px 0 0 var(--accent)' } : undefined}>
+                          <td><input type="checkbox" style={{ width: 'auto' }} checked={isSel(r)} aria-label="Выбрать"
+                            onChange={() => toggleOne(r)} onClick={e => e.stopPropagation()} /></td>
+                          <td className="name">{r.name || <span className="muted2">без названия</span>}</td>
+                          <td>
+                            <button className="codebtn" title="Скопировать штрихкод"
+                              onClick={e => { e.stopPropagation(); copyCode(r) }}>{r.barcode}</button>
+                          </td>
+                          <td className="muted">{r.category || '—'}</td>
+                          <td className="num" style={{ whiteSpace: 'nowrap' }}>{fmtPrice(r.price) ?? '—'}</td>
+                          <td><RowPlate r={r} sim={sim} /></td>
+                          <td>
+                            <div className="acts">
+                              <button className="btn ghost sm" title="Похожие карточки в каталоге" aria-label="Похожие"
+                                onClick={e => { e.stopPropagation(); similar[k] ? setSimilar(s => { const n = { ...s }; delete n[k]; return n }) : loadSimilar(r) }}>≈</button>
+                              <button className="btn ghost sm" title="Править перед одобрением" aria-label="Править"
+                                onClick={e => { e.stopPropagation(); openEdit(r, true) }}>✎</button>
+                              <button className="ib sm no" title="Удалить (D — в выбор)" aria-label="Удалить"
+                                onClick={e => { e.stopPropagation(); decide(r, 'reject') }}>{Icon.x}</button>
+                              <button className="ib sm yes" title="Одобрить (A)" aria-label="Одобрить"
+                                onClick={e => { e.stopPropagation(); decide(r, 'approve') }}>{Icon.check}</button>
+                            </div>
+                          </td>
+                        </tr>,
+                        sim && i === cur && (
+                          <tr key={k + '-sim'}>
+                            <td colSpan={7} className="muted2" style={{ paddingTop: 0 }}><Similar r={r} sim={sim} /></td>
+                          </tr>
+                        ),
+                      ]
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        {/* Страницы очереди: без них всё глубже 200 свежих было недостижимо. */}
+        <Pager page={pendPage} setPage={setPendPage} total={pendTotal} per={PEND_PER} />
+      </>
+    )
+  } else if (!inCat) {
+    // Список категорий перепроверки с прогрессом.
+    const list = revCats || []
+    const doneCats = Object.entries(base).filter(([c, n]) => n > 0 && !list.some(x => (x.category || '') === c))
+    const reasons = reviewCounts ? Object.entries(reviewCounts).filter(([k, n]) => k !== 'any' && k !== 'hidden' && n > 0) : []
+    body = (
+      <>
+        {reviewErr && <div className="plate bad" style={{ marginBottom: 10 }}>Не удалось загрузить перепроверку: {reviewErr}</div>}
+        <button className="linkbtn row" style={{ margin: '0 2px 8px', color: 'var(--mut2)', fontSize: 13, gap: 6, flexWrap: 'nowrap' }}
+          onClick={() => setHelp(h => !h)} aria-expanded={help}>
+          Уже работают на кассах — пометка только для вас <span className="chev">{Icon.info}</span>
+        </button>
+        {help && (
+          <div className="plate mut" style={{ marginBottom: 10 }}>
+            Эти карточки одобрены и уходят на кассы — пометка «посмотри» только для вас.
+            Откройте категорию: верно — ✓ на строке; не та категория — смените её прямо в строке;
+            не тот товар — нажмите на строку и поправьте. Если остальное верно — «Остальные — всё верно» внизу.
+          </div>
+        )}
+        {reasons.length > 1 && (
+          <div className="chips" style={{ marginBottom: 10 }}>
+            <button className={'chip' + (reason === 'any' ? ' on' : '')} onClick={() => setReason('any')}>
+              Все причины <span className="n">{reviewCounts.any}</span></button>
+            {reasons.map(([k, n]) => (
+              <button key={k} className={'chip' + (reason === k ? ' on' : '')} onClick={() => setReason(k)}>
+                {k} <span className="n">{n}</span></button>
+            ))}
+          </div>
+        )}
+        {revCats === null ? <div className="empty">Загрузка…</div> : (
+          <div className="list">
+            {!list.length && !reviewCounts?.hidden && <div className="empty">Помеченных карточек нет — всё проверено</div>}
+            {list.map(c => {
+              const cat = c.category || ''
+              const b = base[cat] || c.cnt
+              const pct = b ? Math.round((1 - c.cnt / b) * 100) : 0
+              return (
+                <button key={cat} className="lr" onClick={() => setRevCat(cat)}>
+                  <div className="body">
+                    <div className="row" style={{ gap: 8, flexWrap: 'nowrap' }}>
+                      <span className="t">{cat || 'без категории'}</span>
+                      <span className="v spacer" style={{ fontSize: 14 }}>{Number(c.cnt).toLocaleString('ru-RU')}</span>
+                    </div>
+                    <div className="progress" style={{ marginTop: 8 }} title={`разобрано ${pct}%`}><i style={{ width: pct + '%' }} /></div>
+                  </div>
+                  <span className="chev">{Icon.chevRight}</span>
+                </button>
+              )
+            })}
+            {doneCats.map(([c]) => (
+              <div key={'done:' + c} className="lr">
+                <div className="body">
+                  <div className="row" style={{ gap: 8, flexWrap: 'nowrap' }}>
+                    <span className="t" style={{ color: 'var(--mut)' }}>{c || 'без категории'}</span>
+                    <span className="spacer" style={{ color: 'var(--ok)', fontSize: 14, fontWeight: 600 }}>✓ готово</span>
+                  </div>
+                  <div className="progress" style={{ marginTop: 8 }}><i style={{ width: '100%' }} /></div>
+                </div>
+              </div>
+            ))}
+            {reviewCounts?.hidden > 0 && (
+              <button className="lr" onClick={() => setRevCat(HIDDEN)}>
+                <div className="body">
+                  <div className="t">Скрытые с касс</div>
+                  <div className="m">внутренние коды «2…» · вернуть настоящие</div>
+                </div>
+                <span className="v muted" style={{ fontSize: 14 }}>{reviewCounts.hidden.toLocaleString('ru-RU')}</span>
+                <span className="chev">{Icon.chevRight}</span>
+              </button>
+            )}
+          </div>
+        )}
+      </>
+    )
+  } else {
+    // Внутри категории: строки с ✓ и сменой категории прямо на месте.
+    const seenN = Math.min(catCnt, [...new Set([...revSeen, ...done])].length)
+    body = (
+      <>
+        {!selecting && (
+          <TopSlot>
+            <button className="topback" onClick={() => setRevCat(null)}>{Icon.back}Проверка</button>
+            <span className="toptitle">{hiddenCat ? 'Скрытые с касс' : (revCat || 'без категории')} · {catCnt.toLocaleString('ru-RU')}</span>
+          </TopSlot>
+        )}
+        {hiddenCat ? (
+          <div className="plate mut" style={{ marginBottom: 10 }}>
+            Эти карточки кассы НЕ получают: в основном это внутренние коды «2…» одного магазина —
+            у соседа под тем же номером другой товар. Настоящий заводской код верните на кассы ✓.
+          </div>
+        ) : (
+          <>
+            <div className="row" style={{ margin: '0 2px 6px' }}>
+              <span className="muted2">просмотрено {seenN} из {catCnt}</span>
+              <span className="muted2 spacer">✓ — снять пометку</span>
+            </div>
+            <div className="progress" style={{ margin: '0 2px 12px' }}><i style={{ width: (catCnt ? seenN / catCnt * 100 : 0) + '%' }} /></div>
+          </>
+        )}
+        {selectAllBar}
+        <CatRows rows={rows} narrow={narrow} selecting={selecting} isSel={isSel} toggleOne={toggleOne} long={long}
+          onEdit={(r) => setEdit({ row: hiddenCat ? { ...r, status: 'hidden' } : r })}
+          review={{ done, ok: okOne, cat: (r) => setCatFor(r), hidden: hiddenCat }} />
+        <Pager page={page} setPage={setPage} total={total} per={PER_PAGE} />
+      </>
+    )
+  }
 
   return (
     <>
-      {/* Перепроверка каталога — главная работа на ближайшие недели, поэтому
-          вход в неё — заметная кнопка сверху, а не пункт в списке фильтров. */}
-      {!review && reviewCounts && (reviewCounts.any > 0 || reviewCounts.hidden > 0) && (
-        <div className="card" style={{ marginBottom: 16, borderColor: 'var(--warn, #d97706)' }}>
-          <div style={{ fontWeight: 600 }}>Перепроверка каталога</div>
-          <div className="muted2" style={{ marginTop: 4 }}>
-            На проверке {reviewCounts.any} {plural(reviewCounts.any, ['карточка', 'карточки', 'карточек'])} — они работают на кассах, пометка только для вас.
-            {reviewCounts.hidden > 0 && <> Ещё {reviewCounts.hidden} скрыты с касс (внутренние коды «2…»).</>}
-          </div>
-          <div className="row" style={{ marginTop: 10, gap: 8, flexWrap: 'wrap' }}>
-            {reviewCounts.any > 0 && (
-              <button className="btn pri sm" onClick={() => { setReview('any'); setRevCat(null); setPage(0); setListSel(new Set()) }}>
-                Разобрать · {reviewCounts.any}
-              </button>
-            )}
-            {reviewCounts.hidden > 0 && (
-              <button className="btn sm" onClick={() => { setReview('hidden'); setRevCat(null); setPage(0); setListSel(new Set()) }}>
-                Скрытые с касс · {reviewCounts.hidden}
-              </button>
-            )}
-          </div>
+      {searchBar}
+      {selTop}
+      {body}
+      {actbar || (inCat && !hiddenCat && rows && (
+        <div className="actbar">
+          <button className="bigbtn" disabled={!rest} onClick={reviewOkCategory}>
+            ✓ Остальные {rest.toLocaleString('ru-RU')} — всё верно
+            {unseen > 0 && <small>{unseen.toLocaleString('ru-RU')} из них вы ещё не видели</small>}
+          </button>
         </div>
-      )}
-      {reviewErr && (
-        <div className="card" style={{ marginBottom: 16, borderColor: 'var(--bad)' }}>
-          Не удалось загрузить перепроверку каталога: {reviewErr}
-        </div>
-      )}
-      <div className="card" style={{ marginBottom: 16, padding: '10px 12px' }}>
-        <div className="row filterbar">
-          <label className="row" style={{ gap: 6, margin: 0 }}>
-            <input type="checkbox" style={{ width: 'auto' }} checked={internalOnly}
+      ))}
+
+      {filters && (
+        <Modal title="Фильтры" onClose={() => setFilters(false)}>
+          <label className="row" style={{ gap: 10, color: 'var(--fg)', fontSize: 15 }}>
+            <input type="checkbox" style={{ width: 22, height: 22 }} checked={internalOnly}
               onChange={e => { setInternalOnly(e.target.checked); setPage(0); setPendPage(0) }} />
             Только внутренние коды (2…)
           </label>
-          <span className="muted2">изменено с</span>
-          <input type="date" value={since} style={{ maxWidth: 160 }}
-            onChange={e => { setSince(e.target.value); setPage(0); setPendPage(0) }} />
-          <select value={sort} onChange={e => { setSort(e.target.value); setPage(0) }} style={{ maxWidth: 200 }}>
-            <option value="barcode">каталог: по штрихкоду</option>
-            <option value="updated">каталог: сначала свежие</option>
-            <option value="stale">каталог: сначала нетронутые</option>
-          </select>
-          {reviewCounts && (reviewCounts.any > 0 || reviewCounts.hidden > 0) && (
-            <select value={review} onChange={e => { setReview(e.target.value); setRevCat(null); setPage(0); setListSel(new Set()) }}
-              style={{ maxWidth: 260 }}>
-              <option value="">проверка: весь каталог</option>
-              <option value="any">на проверке — все ({reviewCounts.any})</option>
-              {Object.entries(reviewCounts).filter(([k, n]) => k !== 'any' && k !== 'hidden' && n > 0).map(([k, n]) => (
-                <option key={k} value={k}>{k} ({n})</option>
-              ))}
-              {reviewCounts.hidden > 0 && <option value="hidden">скрыты с касс ({reviewCounts.hidden})</option>}
-            </select>
-          )}
-          {(internalOnly || since || sort !== 'barcode' || review) && (
-            <button className="btn ghost sm" onClick={() => { setInternalOnly(false); setSince(''); setSort('barcode'); setReview(''); setRevCat(null); setPage(0); setPendPage(0) }}>
-              Сбросить фильтр
-            </button>
-          )}
-        </div>
-        {review === 'hidden' && (
-          <div className="muted2" style={{ marginTop: 8 }}>
-            Эти карточки кассы НЕ получают. В основном это внутренние коды «2…» одного магазина:
-            у соседа под тем же номером другой товар. Если видите настоящий заводской код —
-            отметьте и «Вернуть на кассы».
-          </div>
-        )}
-        {review && review !== 'hidden' && (
-          <div className="muted2" style={{ marginTop: 8 }}>
-            Эти карточки одобрены и работают на кассах — пометка только для вас.
-            Посмотрите: верно — «✓ Всё верно»; неверно — «✎ править» (сохранение тоже снимает пометку)
-            или «Удалить выбранные». Отмечать можно сразу всю страницу.
-          </div>
-        )}
-        {internalOnly && (
-          <div className="muted2" style={{ marginTop: 8 }}>
+          {internalOnly && <div className="muted2">
             Префикс «2» отдан магазинам под свои коды, но не все такие коды — свои:
             2900094315692 в НКТ значится альбомом. Смотрите на название, а не на цифры.
+          </div>}
+          <label>Изменено с
+            <input type="date" value={since} onChange={e => { setSince(e.target.value); setPage(0); setPendPage(0) }} />
+          </label>
+          <label>Порядок в каталоге
+            <select value={sort} onChange={e => { setSort(e.target.value); setPage(0) }}>
+              <option value="barcode">по штрихкоду</option>
+              <option value="updated">сначала свежие</option>
+              <option value="stale">сначала нетронутые</option>
+            </select>
+          </label>
+          <div className="menu">
+            <button className="it" onClick={() => { setFilters(false); setEdit({ row: null }) }}>{Icon.plus}Добавить штрихкод</button>
+            <button className="it" onClick={() => { setFilters(false); setCatsMgr(true) }}>{Icon.pencil}Категории справочника…</button>
           </div>
-        )}
-      </div>
-
-      {/* Пока идёт перепроверка, очередь новых не мешает под ногами. */}
-      {!review && (
-      <section style={{ marginBottom: 24 }}>
-        <div className="row" style={{ marginBottom: 10 }}>
-          <h2 style={{ fontSize: 16, margin: 0 }}>На модерации</h2>
-          <span className="muted2">{pendTotal !== null ? `${pending?.length ?? 0} из ${pendTotal}` : ''}</span>
-          {!narrow && (
-            <span className="muted2" style={{ marginLeft: 'auto' }}>
-              ↑↓ — по строкам · A — одобрить · D — пометить на отклонение
-            </span>
-          )}
-        </div>
-        {pending === null ? <div className="empty">Загрузка…</div>
-          : !pending.length ? <div className="empty">Очередь пуста</div> : (
-          <div className="card" style={{ padding: '14px 4px 4px' }}>
-            {sel.size > 0 && (
-              <div className="row bulkbar">
-                <span className="muted2">Выбрано: {sel.size}</span>
-                <button className="btn pri sm spacer" onClick={() => bulk('approve')}>Одобрить выбранные</button>
-                <button className="btn sm" onClick={() => bulk('reject')}>Отклонить выбранные</button>
-                <button className="btn ghost sm" onClick={() => setSel(new Set())}>Снять</button>
-              </div>
-            )}
-            {narrow && (
-              <div className="rowcards" style={{ padding: '0 8px 8px' }}>
-                {view.map(r => {
-                  const k = key(r), sim = similar[k]
-                  return (
-                    <div key={k} className={'rowcard' + (sel.has(k) ? ' sel' : '') + (seen.has(k) ? ' seen' : '')}>
-                      <div className="nm">{r.name || 'без названия'}</div>
-                      <button className="codebtn" title="Скопировать штрихкод"
-                        onClick={() => copyCode(r)}>{r.barcode}</button>
-                      <div className="meta">
-                        {[r.category || 'без категории', r.price != null ? r.price + ' ₸' : null, r.unit]
-                          .filter(Boolean).join(' · ')}
-                      </div>
-                      {sim && <div className="meta"><Similar r={r} sim={sim} /></div>}
-                      <div className="acts">
-                        <button className="btn pri" onClick={() => decide(r, 'approve')}>Одобрить</button>
-                        <button className="btn" onClick={() => decide(r, 'reject')}>Отклонить</button>
-                        <button className="btn ghost" title="Похожие в каталоге"
-                          onClick={() => showSimilar(r)}>≈</button>
-                        <button className="btn ghost" title="Править перед одобрением"
-                          onClick={() => openEdit(r, true)}>✎</button>
-                      </div>
-                      <label className="pick">
-                        <input type="checkbox" style={{ width: 'auto' }} checked={sel.has(k)}
-                          onChange={e => setSel(s => {
-                            const n = new Set(s); e.target.checked ? n.add(k) : n.delete(k); return n
-                          })} />
-                        отметить для массового действия
-                      </label>
-                    </div>
-                  )
-                })}
-              </div>
-            )}
-            {!narrow && (
-            <div className="tablewrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th style={{ width: 34 }}>
-                      <input type="checkbox" style={{ width: 'auto' }}
-                        checked={view.length > 0 && view.every(r => sel.has(key(r)))}
-                        onChange={e => setSel(e.target.checked ? new Set(view.map(key)) : new Set())} />
-                    </th>
-                    <th>Штрихкод</th><th>Название</th><th>Категория</th>
-                    <th className="num">Цена</th><th>Ед.</th><th />
-                  </tr>
-                </thead>
-                <tbody>
-                  {view.map((r, i) => {
-                    const k = key(r), sim = similar[k]
-                    return [
-                      <tr key={k} ref={i === cur ? curRef : null} onClick={() => setCur(i)}
-                        className={seen.has(k) ? 'seen' : undefined}
-                        style={i === cur ? { background: 'var(--sel, rgba(125,125,255,.12))' } : undefined}>
-                        <td><input type="checkbox" style={{ width: 'auto' }} checked={sel.has(k)}
-                          onChange={e => setSel(s => {
-                            const n = new Set(s); e.target.checked ? n.add(k) : n.delete(k); return n
-                          })} /></td>
-                        <td>
-                          <button className="codebtn" title="Скопировать штрихкод"
-                            onClick={e => { e.stopPropagation(); copyCode(r) }}>{r.barcode}</button>
-                        </td>
-                        <td className="name">{r.name || ''}</td>
-                        <td className="muted">{r.category || '—'}</td>
-                        <td className="num">{r.price ?? '—'}</td>
-                        <td className="muted">{r.unit || '—'}</td>
-                        <td>
-                          <div className="row" style={{ justifyContent: 'flex-end', flexWrap: 'nowrap' }}>
-                            <button className="btn ghost sm" title="Похожие карточки в каталоге"
-                              onClick={() => showSimilar(r)}>≈ похожие</button>
-                            <button className="btn ghost sm" title="Править перед одобрением"
-                              onClick={() => openEdit(r, true)}>✎ править</button>
-                            <button className="btn pri sm" onClick={() => decide(r, 'approve')}>Одобрить</button>
-                            <button className="btn sm" onClick={() => decide(r, 'reject')}>Отклонить</button>
-                          </div>
-                        </td>
-                      </tr>,
-                      sim && (
-                        <tr key={k + '-sim'}>
-                          <td colSpan={7} className="muted2" style={{ paddingTop: 0 }}>
-                            <Similar r={r} sim={sim} />
-                          </td>
-                        </tr>
-                      ),
-                    ]
-                  })}
-                </tbody>
-              </table>
-            </div>
-            )}
+          <div className="btnrow">
+            <button className="bigbtn sec" disabled={!nFilters}
+              onClick={() => { setInternalOnly(false); setSince(''); setSort('barcode'); setPage(0); setPendPage(0) }}>Сбросить</button>
+            <button className="bigbtn" onClick={() => setFilters(false)}>Готово</button>
           </div>
-        )}
-
-        {/* Страницы очереди. Без них были видны только 200 самых свежих
-            карточек, а всё, что глубже, недостижимо, пока не разберёшь верх. */}
-        {pendTotal > PEND_PER && (
-          <div className="row" style={{ marginTop: 12, justifyContent: 'center' }}>
-            <button className="btn sm" disabled={pendPage <= 0} onClick={() => setPendPage(p => p - 1)}>← Назад</button>
-            <span className="muted2">
-              стр {pendPage + 1} / {Math.max(1, Math.ceil(pendTotal / PEND_PER))}
-            </span>
-            <button className="btn sm" disabled={(pendPage + 1) * PEND_PER >= pendTotal}
-              onClick={() => setPendPage(p => p + 1)}>Вперёд →</button>
-          </div>
-        )}
-      </section>
+        </Modal>
       )}
-
-      <section>
-        <div className="row" style={{ marginBottom: 10 }}>
-          <h2 style={{ fontSize: 16, margin: 0 }}>Каталог</h2>
-          {/* «Всего» считается сервером до схлопывания дублей по штрихкоду,
-              поэтому оно не сходится с числом строк — говорим это прямо. */}
-          {/* «около»: число теперь оценочное. Точный подсчёт по справочнику в
-              сотни тысяч строк — полный проход по таблице на каждую букву в
-              поиске, из-за него запрос и повисал. */}
-          <span className="muted2">{total !== null ? `около ${total} ${plural(total, ['записи', 'записей', 'записей'])}, дубли по штрихкоду схлопнуты` : ''}</span>
-          <input placeholder="Поиск по названию или штрихкоду" value={q}
-            onChange={e => { setQ(e.target.value); setPage(0) }} style={{ maxWidth: 280, marginLeft: 12 }} />
-          <button className="btn spacer" onClick={() => setEdit({ row: null })}>Добавить штрихкод</button>
-          <button className="btn" onClick={() => setCatsMgr(true)}>Категории</button>
-        </div>
-
-        {review && revCats && revCats.length > 0 && (
-          <div style={{ marginBottom: 12 }}>
-            <div className="muted2" style={{ marginBottom: 6 }}>
-              Разбирайте группами: откройте категорию, просмотрите список, и если всё верно —
-              одна кнопка под списком на всю категорию.
-            </div>
-            <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-              <button className={'btn sm' + (revCat === null ? ' pri' : '')}
-                onClick={() => { setRevCat(null); setPage(0); setListSel(new Set()) }}>Все</button>
-              {revCats.map(c => (
-                <button key={c.category} className={'btn sm' + (revCat === c.category ? ' pri' : '')}
-                  onClick={() => { setRevCat(c.category); setPage(0); setListSel(new Set()) }}>
-                  {c.category || 'без категории'} · {c.cnt}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {narrow && rows && rows.length > 0 && (
-          <div className="row" style={{ marginBottom: 10 }}>
-            <button className="btn sm" onClick={() => pickPage(!rows.every(r => listSel.has(r.barcode)))}>
-              {rows.every(r => listSel.has(r.barcode)) ? 'Снять отметки со страницы' : `Отметить всю страницу (${rows.length})`}
-            </button>
-          </div>
-        )}
-
-        {listSel.size > 0 && (
-          <div className="row bulkbar">
-            <span className="muted2">Выбрано: {listSel.size}</span>
-            {review === 'hidden' && <button className="btn pri sm" onClick={unhide}>Вернуть на кассы</button>}
-            {review && review !== 'hidden' && <button className="btn pri sm" onClick={reviewOk}>✓ Всё верно</button>}
-            <button className={'btn sm' + (review ? '' : ' pri')} onClick={() => setBulkCat(true)}>Сменить категорию</button>
-            <button className="btn sm" onClick={bulkDelete}>Удалить выбранные</button>
-            <button className="btn ghost sm" onClick={() => setListSel(new Set())}>Снять</button>
-          </div>
-        )}
-
-        {rows === null ? <div className="empty">Загрузка…</div>
-          : !rows.length ? <div className="empty">Ничего не найдено</div> : (
-          <div className="card" style={{ padding: '14px 4px 4px' }}>
-            {narrow && (
-              <div className="rowcards" style={{ padding: '0 8px 8px' }}>
-                {rows.map(r => (
-                  <div key={r.barcode} className={'rowcard' + (listSel.has(r.barcode) ? ' sel' : '')}>
-                    <div className="nm">{r.name || 'без названия'}</div>
-                    <div className="code">{r.barcode}</div>
-                    <ReviewTags r={r} />
-                    <div className="meta">
-                      {[r.category || 'без категории', r.price != null ? r.price + ' ₸' : null, r.unit,
-                        r.updated_at ? String(r.updated_at).slice(0, 10) : null].filter(Boolean).join(' · ')}
-                    </div>
-                    <div className="acts">
-                      <button className="btn ghost" onClick={() => setEdit({ row: r })}>✎ править</button>
-                    </div>
-                    <label className="pick">
-                      <input type="checkbox" style={{ width: 'auto' }} checked={listSel.has(r.barcode)}
-                        onChange={e => setListSel(s => {
-                          const n = new Set(s); e.target.checked ? n.add(r.barcode) : n.delete(r.barcode); return n
-                        })} />
-                      отметить
-                    </label>
-                  </div>
-                ))}
-              </div>
-            )}
-            {!narrow && (
-            <div className="tablewrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th style={{ width: 34 }}>
-                      <input type="checkbox" style={{ width: 'auto' }}
-                        checked={rows.length > 0 && rows.every(r => listSel.has(r.barcode))}
-                        onChange={e => setListSel(s => {
-                          const n = new Set(s)
-                          rows.forEach(r => e.target.checked ? n.add(r.barcode) : n.delete(r.barcode))
-                          return n
-                        })} />
-                    </th>
-                    <th>Штрихкод</th><th>Название</th><th>Категория</th>
-                    <th className="num">Цена</th><th>Ед.</th><th>Изменено</th><th />
-                  </tr>
-                </thead>
-                <tbody>
-                  {rows.map(r => (
-                    <tr key={r.barcode}>
-                      <td><input type="checkbox" style={{ width: 'auto' }} checked={listSel.has(r.barcode)}
-                        onChange={e => setListSel(s => {
-                          const n = new Set(s); e.target.checked ? n.add(r.barcode) : n.delete(r.barcode); return n
-                        })} /></td>
-                      <td style={{ fontFamily: 'ui-monospace, monospace', fontSize: 12 }}>{r.barcode}</td>
-                      <td className="name">{r.name || ''}<ReviewTags r={r} /></td>
-                      <td className="muted">{r.category || '—'}</td>
-                      <td className="num">{r.price ?? '—'}</td>
-                      <td className="muted">{r.unit || '—'}</td>
-                      <td className="muted">{r.updated_at ? String(r.updated_at).slice(0, 10) : '—'}</td>
-                      <td style={{ textAlign: 'right' }}>
-                        <button className="btn ghost sm" onClick={() => setEdit({ row: r })}>✎ править</button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            )}
-          </div>
-        )}
-
-        {total > PER_PAGE && (
-          <div className="row" style={{ marginTop: 12, justifyContent: 'center' }}>
-            <button className="btn sm" disabled={page <= 0} onClick={() => setPage(p => p - 1)}>← Назад</button>
-            <span className="muted2">
-              {page * PER_PAGE + 1}–{Math.min((page + 1) * PER_PAGE, total)} из {total} · стр {page + 1} / {pages}
-            </span>
-            <button className="btn sm" disabled={page >= pages - 1} onClick={() => setPage(p => p + 1)}>Вперёд →</button>
-          </div>
-        )}
-
-        {/* «Всё верно» на всю категорию — ПОД списком, а не над ним: над
-            списком кнопка звала одобрить сотни карточек, не взглянув ни на одну. */}
-        {review && review !== 'hidden' && revCat !== null && revCats && (
-          <div className="row" style={{ marginTop: 16 }}>
-            <button className="btn pri sm" onClick={reviewOkCategory}>
-              ✓ Всё верно — вся «{revCat || 'без категории'}» ({revCnt})
-            </button>
-            <span className="muted2">просмотрено {Math.min(revSeen.size, revCnt)} из {revCnt}</span>
-          </div>
-        )}
-      </section>
 
       {edit && <EditModal {...edit} cats={cats} onClose={() => setEdit(null)}
         onSaved={() => { setEdit(null); loadList(); loadPending(); loadCats(); loadReviewCounts(); loadRevCats() }} />}
       {catsMgr && <CategoriesModal onClose={() => setCatsMgr(false)}
         onDone={() => { loadCats(); loadList(); loadPending(); loadRevCats() }} />}
-      {bulkCat && <BulkCategory count={listSel.size} barcodes={[...listSel]} cats={cats}
-        onClose={() => setBulkCat(false)}
-        onDone={() => { setBulkCat(false); setListSel(new Set()); loadList(); loadReviewCounts(); loadRevCats() }} />}
+      {bulkCat && <BulkCategory barcodes={bulkCat.barcodes} cats={cats}
+        onClose={() => setBulkCat(null)}
+        onDone={() => { setBulkCat(null); afterList() }} />}
+      {catFor && <OneCategory r={catFor} cats={cats} onClose={() => setCatFor(null)}
+        onPick={(c) => { const r = catFor; setCatFor(null); setOneCat(r, c) }} />}
     </>
   )
 }
 
-// Почему карточку стоит перепроверить — коротко под названием.
-function ReviewTags({ r }) {
-  if (!r.review || !r.review.length) return null
+// Листалка страниц. Без неё всё глубже 200 строк недостижимо.
+function Pager({ page, setPage, total, per }) {
+  if (!(total > per)) return null
+  const pages = Math.max(1, Math.ceil(total / per))
   return (
-    <div style={{ marginTop: 4, display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-      {r.review.map(x => <span key={x} className="tag warn" style={{ fontSize: 11 }}>{x}</span>)}
+    <div className="row" style={{ marginTop: 12, justifyContent: 'center' }}>
+      <button className="btn sm" disabled={page <= 0} onClick={() => setPage(p => p - 1)}>← Назад</button>
+      <span className="muted2">стр {page + 1} / {pages}</span>
+      <button className="btn sm" disabled={page >= pages - 1} onClick={() => setPage(p => p + 1)}>Вперёд →</button>
     </div>
+  )
+}
+
+// Чем подозрительна карточка — словом в плашке под названием: похожая уже
+// есть в каталоге, тот же штрихкод, внутренний код «2…».
+function RowPlate({ r, sim }) {
+  const dup = sim?.rows?.find(s => s.barcode === r.barcode)
+  const top = sim?.rows?.find(s => s.barcode !== r.barcode && (s.match_kind === 'alias' || (s.score || 0) >= 0.5))
+  return (
+    <>
+      {dup && <span className="why bad" style={{ fontSize: 12 }}>штрихкод уже в каталоге: {dup.name}</span>}
+      {!dup && top && <span className="why warn" style={{ fontSize: 12, whiteSpace: 'normal' }}>
+        похожа: {top.name} · {top.match_kind === 'alias' ? 'алиас' : Math.round((top.score || 0) * 100) + '%'}</span>}
+      {isInternal(r.barcode) && <span className="why bad" style={{ fontSize: 12 }}>внутренний код «2…»</span>}
+    </>
+  )
+}
+
+// Строка очереди на телефоне: ~64px вместо прежних 155. Справа ✕ и ✓;
+// нажатие раскрывает «похожие» и правку; долгое нажатие — выбор. Свайпов нет
+// намеренно: промахнувшийся свайп удалял бы карточку.
+function QueueRow({ r, sim, seen, open, selecting, sel, long, onTap, onDecide, onCopy, onEdit }) {
+  const meta = [r.category || 'без категории', fmtPrice(r.price)].filter(Boolean).join(' · ')
+  return (
+    <div className={'lr col' + (sel ? ' sel' : '') + (seen && !sel ? ' seen' : '')} style={{ padding: '10px 12px 10px 14px' }} {...long}>
+      <div className="line">
+        {selecting && <span className={'cb' + (sel ? ' on' : '')} aria-hidden="true">{sel && Icon.check}</span>}
+        <button className="lr-tap" onClick={onTap} aria-expanded={open}>
+          <div className="t">{r.name || 'без названия'}</div>
+          <div className="m"><span className="mono">{r.barcode}</span> · {meta}</div>
+          {(sim?.rows?.length > 0 || isInternal(r.barcode)) && (
+            <div style={{ marginTop: 5, display: 'flex', gap: 4, flexWrap: 'wrap' }}><RowPlate r={r} sim={sim} /></div>
+          )}
+        </button>
+        {!selecting && <>
+          <button className="ib sm no" aria-label="Удалить" title="Удалить" onClick={() => onDecide('reject')}>{Icon.x}</button>
+          <button className="ib sm yes" aria-label="Одобрить" title="Одобрить" onClick={() => onDecide('approve')}>{Icon.check}</button>
+        </>}
+      </div>
+      {open && !selecting && (
+        <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div className="muted2">{sim ? <Similar r={r} sim={sim} /> : 'Ищем похожие…'}</div>
+          <div className="row">
+            <button className="pill" onClick={onEdit}>{Icon.pencil}Править</button>
+            <button className="pill" onClick={onCopy}>Скопировать код</button>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+// Строки каталога: результаты поиска и категория перепроверки.
+// status — показать состояние карточки; review — ✓ и смена категории в строке.
+function CatRows({ rows, narrow, selecting, isSel, toggleOne, long, onEdit, status, review }) {
+  if (rows === null) return <div className="empty">Загрузка…</div>
+  if (!rows.length) return <div className="empty">Ничего не найдено</div>
+  return (
+    <div className="list">
+      {rows.map(r => {
+        const sel = isSel(r)
+        const done = review?.done.has(r.barcode)
+        // В перепроверке категория — на кнопке справа, в мете её не повторяем.
+        const meta = [review ? null : r.category || 'без категории', fmtPrice(r.price),
+          r.updated_at && !review ? 'изм. ' + fmtDate(r.updated_at) : null].filter(Boolean).join(' · ')
+        return (
+          <div key={r.barcode} data-bc={r.barcode} className={'lr' + (sel ? ' sel' : '') + (done ? ' done' : '')}
+            style={{ padding: '10px 12px 10px 14px' }} {...long(r)}>
+            {(selecting || !narrow) && !done && (
+              narrow
+                ? <span className={'cb' + (sel ? ' on' : '')} aria-hidden="true">{sel && Icon.check}</span>
+                : <input type="checkbox" style={{ width: 'auto' }} checked={sel} aria-label="Выбрать" onChange={() => toggleOne(r)} />
+            )}
+            {done && <span className="mark-done">{Icon.check}</span>}
+            <button className="lr-tap" onClick={() => (selecting ? toggleOne(r) : onEdit(r))}>
+              <div className="t">{r.name || 'без названия'}</div>
+              <div className="m"><span className="mono">{r.barcode}</span>{meta ? ' · ' + meta : ''}</div>
+              {!review && r.review?.length > 0 && !status && (
+                <div style={{ marginTop: 4, display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                  {r.review.map(x => <span key={x} className="why warn" style={{ fontSize: 12 }}>{x}</span>)}
+                </div>
+              )}
+            </button>
+            {status && (r.review?.length
+              ? <span className="why warn">на проверке</span>
+              : r.status === 'hidden' ? <span className="why mut">скрыта с касс</span>
+                : <span className="why ok">одобрена</span>)}
+            {status && !selecting && <button className="ib sm" aria-label="Править" title="Править" onClick={() => onEdit(r)}>{Icon.pencil}</button>}
+            {review && !selecting && (done
+              ? <span className="muted2">{review.hidden ? 'на кассах' : 'верно'}</span>
+              : <>
+                  {/* Категория — прямо в строке: «не та категория» — самая
+                      частая находка перепроверки. */}
+                  <button className="pill" style={{ minHeight: 38, padding: '0 10px', fontSize: 13, maxWidth: narrow ? 120 : 200 }}
+                    onClick={() => review.cat(r)} title="Сменить категорию">
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{r.category || 'категория?'}</span>{Icon.chevDown}</button>
+                  <button className="ib sm yes" aria-label={review.hidden ? 'Вернуть на кассы' : 'Всё верно'}
+                    title={review.hidden ? 'Вернуть на кассы' : 'Всё верно — снять пометку'} onClick={() => review.ok(r)}>{Icon.check}</button>
+                </>)}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+// Смена категории одной карточке прямо из строки перепроверки.
+function OneCategory({ r, cats, onClose, onPick }) {
+  const [v, setV] = useState(r.category || '')
+  return (
+    <Modal title={r.name || r.barcode} onClose={onClose}>
+      <div className="muted2">Категория поменяется у всех заведений с этим штрихкодом, пометка «на проверке» снимется.</div>
+      <label>Категория
+        <Suggest value={v} onChange={setV} options={cats} autoFocus placeholder="начните вводить или выберите" />
+      </label>
+      <button className="bigbtn" disabled={!v.trim() || v.trim() === (r.category || '')} onClick={() => onPick(v.trim())}>Сменить категорию</button>
+    </Modal>
   )
 }
 
@@ -829,14 +1008,20 @@ function EditModal({ row, pending, cats, onClose, onSaved }) {
   )
 }
 
-function BulkCategory({ count, barcodes, cats, onClose, onDone }) {
+function BulkCategory({ barcodes, cats, onClose, onDone }) {
   const [category, setCategory] = useState('')
   const [busy, setBusy] = useState(false)
+  const count = barcodes.length
   const go = async () => {
     setBusy(true)
     try {
-      const d = await api('catalog/bulkCategory', { barcodes, category })
-      toast.ok('Категория проставлена: ' + (d.count ?? count)); onDone()
+      // Пачками по 500 — предел воркера; «все по фильтру» бывает больше.
+      let n = 0
+      for (let i = 0; i < barcodes.length; i += 500) {
+        const d = await api('catalog/bulkCategory', { barcodes: barcodes.slice(i, i + 500), category })
+        n += d.count ?? Math.min(500, barcodes.length - i)
+      }
+      toast.ok('Категория проставлена: ' + n); onDone()
     } catch (e) { toast.err(e.message); setBusy(false) }
   }
   return (

@@ -592,7 +592,7 @@ async function testViewsRender() {
   const { default: App } = await import(pathToFileURL(out).href)
   fs.unlinkSync(out)
 
-  for (const view of ['summary', 'clients', 'trials', 'requests', 'catalog', 'aliases', 'invoices', 'pay']) {
+  for (const view of ['summary', 'clients', 'trials', 'requests', 'catalog', 'review', 'aliases', 'invoices', 'pay', 'clients/A1']) {
     globalThis.location = { hash: '#/' + view, href: 'https://x.test/#/' + view }
     const html = renderToString(React.createElement(App))
     assert.ok(html.includes('iMag'), `вкладка «${view}» отрисовалась`)
@@ -1761,9 +1761,9 @@ async function testPayInfoRoute() {
   console.log('реквизиты оплаты: OK')
 }
 
-// Сводка на телефоне владельца: причина в блоке «требует внимания» — это
-// текст, который он читает перед звонком клиенту. Касса, не пробившая ни
-// одного чека, писала «нет продаж null дн».
+// Сводка: сверху «Требует действия» — только когда в нём что-то есть
+// (оплатили, заявки, касса не работает); дел нет — тонкая строка. Звонков и
+// WhatsApp в сводке нет: сводка — про решения, звонят из карточки.
 async function testSummaryReasons() {
   const esbuild = await import('esbuild')
   const out = path.join(__dirname, '.summary-test.mjs')
@@ -1772,31 +1772,73 @@ async function testSummaryReasons() {
     bundle: true, format: 'esm', jsx: 'automatic', outfile: out,
     external: ['react', 'react/jsx-runtime', 'react-dom'], loader: { '.css': 'empty' },
   })
+  globalThis.localStorage ||= {
+    store: { panel_pw: 'x' },
+    getItem(k) { return this.store[k] ?? null },
+    setItem(k, v) { this.store[k] = String(v) },
+    removeItem(k) { delete this.store[k] },
+  }
   const { renderToString } = await import('react-dom/server')
   const React = await import('react')
-  const { default: Summary } = await import(pathToFileURL(out).href)
+  const { default: Summary, paidCount } = await import(pathToFileURL(out).href)
   fs.unlinkSync(out)
 
   const year = new Date(Date.now() + 300 * 86400000).toISOString()
   const data = {
     licenses: [
-      { subject: 'A', id: 'A', customer: 'Rich smart', expires_at: year, telemetry: true, last_sale_at: null },
+      { subject: 'A', id: 'A', customer: 'Rich smart', expires_at: year, telemetry: true, last_sale_at: null, price: 8000 },
       { subject: 'B', id: 'B', customer: 'Марал', expires_at: year, telemetry: true, last_sale_at: new Date(Date.now() - 5 * 86400000).toISOString() },
     ],
     trials: [],
   }
-  const html = renderToString(React.createElement(Summary, { data, onOpen() {}, onFilter() {} }))
-  assert.ok(!/null/.test(html), 'в причинах не должно быть «null»')
-  assert.ok(html.includes('ни одной продажи'), 'касса без единого чека — это «ни одной продажи»')
-  assert.ok(html.includes('нет продаж 5 дн'), 'а торговавшая пять дней назад — с числом дней')
+  const calm = renderToString(React.createElement(Summary, { data, onOpen() {}, onFilter() {} }))
+  assert.ok(!/null|undefined|NaN/.test(calm.replace(/<[^>]+>/g, ' ')), 'в тексте сводки нет «null»/«NaN»')
+  assert.ok(!calm.includes('Требует действия'), 'дел нет — блока «Требует действия» нет')
+  assert.ok(calm.includes('сбоев нет'), 'вместо него — одна спокойная строка')
+  assert.ok(calm.includes('Молчат 3+ дня') && calm.includes('Получено за 30 дней'), 'обзор всегда развёрнут')
+  assert.ok(!/wa\.me|WhatsApp|tel:/.test(calm), 'звонков и WhatsApp в сводке нет')
 
-  // «Я оплатил» — в блоке внимания, даже у отложенного клиента
+  // «Я оплатил» — в «Требует действия», даже у отложенного клиента; кнопка
+  // называет дату и сумму (цена ОДНОГО продления, без умножения).
   const paidAt = new Date(Date.now() - 2 * 60000).toISOString()
-  const withPaid = renderToString(React.createElement(Summary, { onOpen() {}, onFilter() {}, data: { ...data,
-    licenses: [...data.licenses, { subject: 'C', id: 'C', customer: 'Айгерим', expires_at: new Date(Date.now() - 86400000).toISOString(),
-      telemetry: true, last_sale_at: null, paid_claim_at: paidAt, snoozed_until: '2999-01-01' }] } }))
-  assert.ok(withPaid.includes('Айгерим') && withPaid.includes('проверьте Kaspi'), 'оплативший — в «требует внимания»')
-  console.log('причины в сводке: OK')
+  const exp = new Date(Date.now() + 5 * 86400000)
+  const paid = { subject: 'C', id: 'C', customer: 'Айгерим', expires_at: exp.toISOString(), price: 8000,
+    telemetry: true, last_sale_at: null, paid_claim_at: paidAt, snoozed_until: '2999-01-01' }
+  const withPaid = renderToString(React.createElement(Summary, { onOpen() {}, onFilter() {},
+    data: { ...data, licenses: [...data.licenses, paid] } }))
+  assert.ok(withPaid.includes('Требует действия'), 'есть дело — есть блок')
+  assert.ok(withPaid.includes('Айгерим') && withPaid.includes('проверьте Kaspi'), 'оплативший — в «Требует действия»')
+  assert.ok(withPaid.includes('2 мин назад'), 'сколько минут назад нажал')
+  const to = new Date(exp.getTime() + 30 * 86400000).toLocaleDateString('ru-RU')
+  assert.ok(withPaid.includes('Продлить до ' + to), 'срок — от конца текущего: ' + to)
+  assert.ok(/30 дней · 8\s000 ₸/.test(withPaid) && !/24\s000/.test(withPaid), 'сумма — цена клиента как есть, без умножения')
+  assert.strictEqual(paidCount([...data.licenses, paid]), 1, 'счётчик «оплатили» на вкладке')
+  assert.strictEqual(paidCount([{ ...paid, renewals: [{ created_at: new Date().toISOString() }] }]), 0,
+    'продлили после нажатия — счётчик гаснет')
+
+  // Касса прислала SOS за сутки и с тех пор не выходила на связь.
+  const sos = { subject: 'D', id: 'D', customer: 'Сауна «Жар»', expires_at: year, telemetry: true,
+    last_sos: { status: 'invalid' }, last_sos_at: new Date(Date.now() - 3600000).toISOString(),
+    last_seen_at: new Date(Date.now() - 5 * 3600000).toISOString() }
+  const withSos = renderToString(React.createElement(Summary, { onOpen() {}, onFilter() {},
+    data: { ...data, licenses: [...data.licenses, sos, { ...sos, subject: 'E', id: 'E', customer: 'Вылечилась',
+      last_seen_at: new Date().toISOString() }] } }))
+  assert.ok(withSos.includes('Касса не работает') && withSos.includes('Сауна «Жар»'), 'лежащая касса — в делах')
+  assert.ok(!withSos.includes('Вылечилась'), 'вышедшая на связь после SOS — нет')
+  console.log('сводка: OK')
+}
+
+// Плашка «названия совпадают / не совпадают» в «Названиях»: кириллица и
+// латиница сводятся к одному скелету, окончания не мешают.
+async function testNameMatch() {
+  const { nameMatch } = await import('./src/names.js')
+  assert.strictEqual(nameMatch('Кока-кола 1л ж/б', 'Coca-Cola 1 л'), true, 'кириллица = латиница')
+  assert.strictEqual(nameMatch('Рис девзира 1кг фас', 'Хлеб Бородинский'), false, 'чужой товар — не совпадает')
+  assert.strictEqual(nameMatch('Хлеб Бородинский', 'Хлеб «Бородинский» нарезка'), true)
+  assert.strictEqual(nameMatch('Сникерс', 'Snickers 50 g'), true)
+  assert.strictEqual(nameMatch('Пепси 0.5', 'Фанта 0,5 л'), false, 'одни цифры и литры — не совпадение')
+  assert.strictEqual(nameMatch('Товар', ''), null, 'сравнивать не с чем — null')
+  console.log('совпадение названий: OK')
 }
 
 
@@ -1835,6 +1877,63 @@ async function testCmdRoute() {
   assert.strictEqual(patched.cmd, null, 'отмена чистит слово')
   assert.strictEqual(patched.cmd_requested_at, null, 'и метку')
   console.log('команды кассе: OK')
+}
+
+// Одобрение заявки — та же форма, что выпуск лицензии: цена и телефон
+// записываются сразу. Раньше их не было вовсе, и «Ожидается за 30 дней» в
+// сводке врало. Колонки price/contact добавлены ALTER-ами позже — без них
+// одобрение не падает, а повторяется без этой пачки.
+async function testApproveRoute() {
+  const tmp = path.join(os.tmpdir(), 'imag_panel_approve_test_' + Date.now() + '.mjs')
+  fs.copyFileSync(WORKER_PATH, tmp)
+  let worker
+  try { worker = (await import(pathToFileURL(tmp).href)).default } finally { fs.unlinkSync(tmp) }
+  const call = (body) => worker.fetch(new Request('https://x.test/api/requests/approve', {
+    method: 'POST', headers: { 'x-panel-key': 'secret' }, body: JSON.stringify(body),
+  }), { PANEL_PASSWORD: 'secret', SUPABASE_URL: 'https://db.test', SUPABASE_SERVICE_ROLE_KEY: 'k' })
+
+  const real = global.fetch
+  const posted = []
+  let failExtra = false
+  global.fetch = async (url, init) => {
+    if (init?.method === 'POST' && String(url).includes('/rest/v1/licenses')) {
+      const b = JSON.parse(init.body)
+      posted.push(b)
+      if (failExtra && ('price' in b || 'contact' in b)) {
+        return new Response('{"code":"PGRST204","message":"Could not find the \'price\' column"}', { status: 400 })
+      }
+      return new Response(JSON.stringify([{ id: 'IMAG-NEW', expires_at: b.expires_at }]), { status: 201 })
+    }
+    return new Response('[]', { status: 200 })     // дублей на этот компьютер нет
+  }
+  try {
+    const r = await call({ machine_id: 'pc-1', customer: ' Кафе «Самал» ', days: 30, terminals: 2,
+      price: 9000, contact: '+7 702 111 22 33' })
+    assert.strictEqual(r.status, 200, 'одобрение проходит')
+    const b = posted[0]
+    assert.strictEqual(b.machine_id, 'PC-1', 'код компьютера — заглавными, как его ищет claim')
+    assert.strictEqual(b.customer, 'Кафе «Самал»')
+    assert.strictEqual(b.price, 9000, 'цена записана при одобрении')
+    assert.strictEqual(b.contact, '+7 702 111 22 33', 'и телефон')
+    assert.strictEqual(b.terminals, 2)
+    assert.ok(b.expires_at && new Date(b.expires_at) > new Date(), 'срок в будущем')
+    assert.strictEqual(b.notes, 'Одобрено по заявке из панели', 'без заметки — пометка, откуда лицензия')
+
+    posted.length = 0
+    await call({ machine_id: 'PC-2', customer: 'Без цены', days: 0, price: '', contact: '', notes: 'звонить после 11' })
+    assert.ok(!('price' in posted[0]), 'пустая цена не превращается в ноль')
+    assert.ok(!('contact' in posted[0]), 'пустой телефон не пишется')
+    assert.strictEqual(posted[0].expires_at, null, '0 дней — бессрочная, как раньше')
+    assert.strictEqual(posted[0].notes, 'звонить после 11', 'заметка из формы')
+
+    posted.length = 0
+    failExtra = true
+    const old = await call({ machine_id: 'PC-3', customer: 'Старая база', days: 30, price: 8000, contact: '+7 700' })
+    assert.strictEqual(old.status, 200, 'нет колонок цены/телефона — одобрение всё равно проходит')
+    assert.strictEqual(posted.length, 2, 'вторая попытка — без цены и телефона')
+    assert.ok(!('price' in posted[1]) && posted[1].machine_id === 'PC-3')
+  } finally { global.fetch = real }
+  console.log('одобрение заявки с ценой и телефоном: OK')
 }
 
 // Версия кассы в списке клиентов. Живая (из телеметрии usage_state) важнее
@@ -1950,6 +2049,8 @@ async function testClientCardRender() {
   }
   const { renderToString } = await import('react-dom/server')
   const React = await import('react')
+  const out2 = out.replace('.mjs', '-2.mjs')
+  fs.copyFileSync(out, out2)
   const { default: ClientCard } = await import(pathToFileURL(out).href)
   fs.unlinkSync(out)
 
@@ -2020,6 +2121,28 @@ async function testClientCardRender() {
   assert.ok(!renewedAfter.includes('проверьте Kaspi'), 'продлили после нажатия — пометки нет')
   const noColumn = renderToString(React.createElement(ClientCard, { ...base, missingCols: ['paid_claim_at'], c }))
   assert.ok(!noColumn.includes('проверьте Kaspi'), 'колонки нет — карточка рисуется без пометки')
+
+  // Шапка карточки: «Продлить» и звонок под именем, WhatsApp у клиентов нет;
+  // «Отозвать» — только в «⋯», на виду его нет; журнал — в «Обслуживании».
+  const head = renderToString(React.createElement(ClientCard, { ...base, missingCols: [], c: { ...c, contact: '+7 701 555 12 34', price: 8000 } }))
+  assert.ok(head.includes('href="tel:+77015551234"'), 'звонок — ссылкой tel:')
+  assert.ok(!/wa\.me|WhatsApp/.test(head), 'WhatsApp у клиентов нет')
+  assert.ok(!head.includes('Отозвать'), '«Отозвать» не на виду, а в «⋯»')
+  assert.ok(head.includes('Обслуживание кассы'), 'журнал и перезапуск свёрнуты в «Обслуживание кассы»')
+  assert.ok(head.indexOf('>Продлить<') < head.indexOf('Обслуживание кассы'), '«Продлить» — выше обслуживания')
+
+  // Лист продления: сумма — цена ОДНОГО продления, не умножается; срок — от
+  // конца текущего.
+  const { RenewSheet } = await import(pathToFileURL(out2).href)
+  const exp = new Date(Date.now() + 5 * 86400000)
+  const sheet = renderToString(React.createElement(RenewSheet, { c: { ...c, price: 8000, expires_at: exp.toISOString() }, onClose() {}, onDone() {} }))
+  const to = new Date(exp.getTime() + 30 * 86400000).toLocaleDateString('ru-RU')
+  assert.ok(sheet.includes('Проверьте, что деньги пришли в Kaspi'), 'лист напоминает проверить Kaspi')
+  assert.ok(sheet.includes('Деньги пришли — продлить'), 'главная кнопка — «Деньги пришли — продлить»')
+  assert.ok(sheet.includes(to), 'срок — от конца текущего: ' + to)
+  assert.ok(/value="8000"/.test(sheet), 'сумма подставлена из цены клиента и редактируется')
+  assert.ok(sheet.includes('30 дн') && sheet.includes('90 дн') && sheet.includes('1 год'), 'срок — чипами')
+  fs.unlinkSync(out2)
   console.log('карточка клиента: OK')
 }
 
@@ -2140,6 +2263,7 @@ try {
   await testHealthRoute()
   await testMissingColumns()
   await testCmdRoute()
+  await testApproveRoute()
   await testAppVersion()
   await testInvoiceCodes()
   await testTrialsMerge()
@@ -2152,6 +2276,7 @@ try {
   await testSummaryReasons()
   await testClientCardRender()
   await testAliasSearch()
+  await testNameMatch()
   await testPhotoView()
   console.log('ВСЁ OK')
 } catch (e) {

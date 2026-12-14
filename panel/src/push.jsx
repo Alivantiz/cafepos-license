@@ -3,7 +3,7 @@
 // а не настройка, поэтому первым делом объясняем, что нажать.
 import { useEffect, useState } from 'react'
 import { api } from './api'
-import { toast } from './ui'
+import { toast, Switch } from './ui'
 
 const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent)
   || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
@@ -84,26 +84,33 @@ export function PushSettings() {
   }
 
   if (!supported()) {
-    return isIOS() && !installed()
-      ? <p className="muted">
-          На iPhone уведомления получает только приложение с домашнего экрана.
-          В Safari: «Поделиться» → «На экран «Домой»», открыть iMag оттуда и
-          включить здесь.
-        </p>
-      : <p className="muted">Этот браузер не умеет push-уведомления.</p>
+    return (
+      <div className="menu"><div className="it" style={{ display: 'block', cursor: 'default' }}>
+        {isIOS() && !installed()
+          ? <span className="muted">
+              На iPhone уведомления получает только приложение с домашнего экрана.
+              В Safari: «Поделиться» → «На экран «Домой»», открыть iMag оттуда и
+              включить здесь.
+            </span>
+          : <span className="muted">Этот браузер не умеет push-уведомления.</span>}
+      </div></div>
+    )
   }
   return (
     <>
-      <p className="muted">
-        Приходят три вещи: касса сообщила о поломке, новая заявка на активацию,
-        у клиента заканчивается подписка. Очередь каталога и накладных не
-        тревожит.
-      </p>
-      <div className="row" style={{ gap: 8 }}>
-        {on
-          ? <button className="btn" disabled={busy} onClick={disable}>Выключить</button>
-          : <button className="btn pri" disabled={busy} onClick={enable}>Включить</button>}
-        <button className="btn ghost" disabled={busy || !on} onClick={check}>Проверить</button>
+      <div className="menu">
+        <div className="it" style={{ cursor: 'default' }}>
+          Уведомления на этот телефон
+          <Switch on={on} disabled={busy} label="Уведомления" onChange={v => (v ? enable() : disable())} />
+        </div>
+        {/* «Прислать тестовое», а не «Проверить»: проверяется доставка до
+            телефона, и сказать это надо прямо. */}
+        <button className="it accent" disabled={busy || !on} onClick={check}>Прислать тестовое</button>
+      </div>
+      <div className="note">
+        Приходят: касса сообщила о поломке, клиент нажал «Я оплатил», новая
+        заявка на активацию, у клиента заканчивается подписка. Очередь каталога
+        и накладных не тревожит.
       </div>
     </>
   )

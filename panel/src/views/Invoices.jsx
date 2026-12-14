@@ -1,18 +1,18 @@
 import { useEffect, useState } from 'react'
 // Разбор ИИ-распознаваний накладных: фото, что распозналось, и решение —
 // «разобрано» (фото удаляется) или «удалить целиком».
-import { api, useApi } from '../api'
-import { toast, confirmDialog, Modal, PhotoView } from '../ui'
+import { api, useApi, plural } from '../api'
+import { toast, confirmDialog, Modal, PhotoView, ActionMenu, Icon } from '../ui'
 
-// Выбор модели распознавания. Открывается кликом по нынешней модели: сперва
-// показываем, как модели показали себя на ЖИВЫХ накладных и сколько это стоит,
-// и только потом даём переключить.
+// Выбор модели распознавания. Сперва показываем, как модели показали себя на
+// ЖИВЫХ накладных и сколько это стоит, и только потом даём переключить.
+// Открывается из «Настроек»: модель — настройка, а не фильтр очереди, и
+// кнопка «Модель: …» над накладными читалась как переключатель вида.
 //
 // Качество считается по самой накладной, без ручной разметки: количество × цена
 // должно давать сумму строки, сумма строк — напечатанный итог, а у штрихкода
 // есть контрольная цифра.
-function ModelPicker() {
-  const [open, setOpen] = useState(false)
+export function ModelSheet({ onClose }) {
   const [data, setData] = useState(null)
   const [err, setErr] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -54,16 +54,8 @@ function ModelPicker() {
   }
 
   const usd = (n, digits = 2) => '$' + Number(n).toFixed(digits)
-  const cur = data?.models?.find(m => m.isCurrent)
-  const label = cur?.name ?? (data?.current || data?.fallback || 'по умолчанию')
-
   return (
-    <>
-      <button className="btn sm" onClick={() => setOpen(true)} title="Какой моделью распознаются накладные">
-        Модель: {label}
-      </button>
-      {open && (
-        <Modal title="Модель распознавания" onClose={() => setOpen(false)}>
+        <Modal title="Модель распознавания" onClose={onClose}>
           {err ? (
             <>
               <div className="card" style={{ borderColor: 'var(--bad)' }}>{err}</div>
@@ -160,8 +152,6 @@ function ModelPicker() {
             </>
           )}
         </Modal>
-      )}
-    </>
   )
 }
 
@@ -193,13 +183,34 @@ function Money({ it }) {
   )
 }
 
-export default function Invoices({ onReload }) {
+// Метка кода словом, а не только цветом: на телефоне подсказок title не
+// видно, а «зелёный», «жёлтый с ⧉» и «красный с ?» надо было помнить.
+// edit — строку можно поправить нажатием.
+function codeLabel(it) {
+  if (it.code) {
+    if (it.code_done) {
+      if (it.code_state === 'rejected') return { tone: 'mut', text: 'отклонено как «не товар»', color: 'var(--mut2)' }
+      return { tone: 'mut', text: it.code_fixed ? '✎ вбит вручную' : 'уже в словаре', color: 'var(--mut)' }
+    }
+    // Жёлтый — код читается и сошёлся, но достался ещё какой-то строке этой
+    // накладной: ИИ протянул одно значение вниз по столбцу.
+    if (it.code_dup) return { tone: 'warn', text: '⧉ код у двух строк', color: 'var(--warn)', edit: true }
+    return { tone: 'ok', text: '✓ привяжется', color: 'var(--ok)' }
+  }
+  if (it.code_bad) return { tone: 'bad', text: '? ошибка в коде', color: 'var(--bad)', edit: true }
+  return { tone: 'mut', text: 'без кода — вбить', color: 'var(--mut2)', edit: true }
+}
+
+export default function Invoices({ onReload, onCounts }) {
   // «Разобранные» — журнал: фото у них уже стёрто, но распознанный текст цел,
   // и по нему можно привязать коды, если выяснилось, что привязано не то.
   const [reviewed, setReviewed] = useState(false)
   const { data, error, loading, reload } = useApi('invoices/pending', { reviewed })
   useEffect(() => { onReload?.(() => reload) }, [reload, onReload])
   const rows = data?.rows || []
+  const [legend, setLegend] = useState(false)
+  const [menu, setMenu] = useState(null)       // id накладной с открытым «⋯»
+  useEffect(() => { if (!reviewed && data) onCounts?.(data.total ?? rows.length) }, [data, reviewed])
 
   // На медленной связи «Разобрано» нажимают дважды: второй запрос падал и
   // показывал ошибку поверх успеха. Блокируем строку на время запроса.
@@ -207,11 +218,11 @@ export default function Invoices({ onReload }) {
   const review = async (id) => {
     if (busy) return
     setBusy(id)
-    try { await api('invoices/review', { id: Number(id) }); toast.ok('Разобрано — фото удалено'); reload() }
+    try { await api('invoices/review', { id: Number(id) }); toast.ok('Готово — фото накладной удалено'); reload() }
     catch (e) { toast.err(e.message) } finally { setBusy(null) }
   }
   // Ручная привязка одной строки: «4605627000662 ?» → поправить цифру и
-  // привязать, не уходя во вкладку «Названия».
+  // привязать, не уходя в «Названия».
   const [edit, setEdit] = useState(null)     // `${id}:${index}`
   const [val, setVal] = useState('')
   const [photo, setPhoto] = useState(null)  // снимок, открытый во весь экран
@@ -234,8 +245,7 @@ export default function Invoices({ onReload }) {
     try {
       const r = await api('invoices/bindCodes', { id: Number(id) })
       // «Новых» — те, которых в словаре не было вовсе: они пришли прямо с этой
-      // накладной, а не из очереди. Их обычно большинство, и молчать о них
-      // значит делать вид, что кнопка ничего не сделала.
+      // накладной, а не из очереди.
       if (r.error) toast.err('Часть написаний завести не удалось. ' + r.error)
       else toast.ok(r.names
         ? `Привязано написаний: ${r.names}` + (r.added ? ` (новых: ${r.added})` : '')
@@ -261,39 +271,40 @@ export default function Invoices({ onReload }) {
   if (loading && !data) return <div className="empty">Загрузка…</div>
 
   const mb = (b) => b >= 1048576 ? Math.round(b / 1048576) + ' МБ' : Math.round(b / 1024) + ' КБ'
+  const when = (s) => s ? new Date(s).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : ''
 
   return (
     <>
-      <div className="row stickybar" style={{ marginBottom: 12 }}>
-        {[[false, 'Неразобранные'], [true, 'Разобранные']].map(([id, label]) => (
-          <button key={String(id)} className={'btn sm' + (reviewed === id ? ' pri' : '')}
-            onClick={() => setReviewed(id)}>{label}</button>
-        ))}
-        <ModelPicker />
-        {/* Место кончается молча: база бесплатного тарифа не бесконечная, а
-            весит в ней именно base64 фотографий. */}
-        {data?.photos?.count > 0 && (
-          <span className="muted2" style={{ marginLeft: 'auto' }}>
-            фото хранится у {data.photos.count} накладных
-            {data.photos.approx_bytes ? ` · ≈${mb(data.photos.approx_bytes)}` : ''}
-          </span>
-        )}
+      <div className="row" style={{ flexWrap: 'nowrap', marginBottom: 10, gap: 8 }}>
+        <div className="chips" style={{ flex: 1 }}>
+          {[[false, 'Неразобранные'], [true, 'Разобранные']].map(([id, label]) => (
+            <button key={String(id)} className={'chip' + (reviewed === id ? ' on' : '')} onClick={() => setReviewed(id)}>
+              {label}{reviewed === id && data?.total != null && <span className="n">{data.total}</span>}
+            </button>
+          ))}
+        </div>
+        <button className="ib sm" aria-label="Что значат метки" title="Что значат метки" aria-pressed={legend}
+          onClick={() => setLegend(v => !v)}>{Icon.info}</button>
       </div>
 
-      {/* Цветов четыре, и раньше два из них были красными — «код не читается» и
-          «код повторяется» выглядели одинаково. Подпись объясняет их один раз,
-          вместо того чтобы объяснять каждый раз мне. */}
-      {photo && <PhotoView src={photo} alt="Фото накладной" onClose={() => setPhoto(null)} />}
-
-      {!!rows.length && (
-        <div className="muted2" style={{ marginBottom: 10, display: 'flex', flexWrap: 'wrap', gap: '4px 14px' }}>
-          <span><b style={{ color: 'var(--ok)' }}>код</b> — привяжется кнопкой</span>
-          <span><b style={{ color: 'var(--warn)' }}>код ⧉</b> — этот код и у другой строки; нажмите и привяжите по одной</span>
-          <span><b style={{ color: 'var(--bad)' }}>код ?</b> — контрольная сумма не сходится</span>
-          <span><b style={{ color: 'var(--mut2)' }}>код ✎</b> — вбит вами с бумаги</span>
-          <span><b style={{ color: 'var(--mut2)' }}>код</b> — уже в словаре</span>
+      {legend && (
+        <div className="plate mut" style={{ marginBottom: 10, display: 'grid', gap: 4 }}>
+          <span><b style={{ color: 'var(--ok)' }}>✓ привяжется</b> — код сошёлся, привяжется кнопкой</span>
+          <span><b style={{ color: 'var(--warn)' }}>⧉ код у двух строк</b> — тот же код у другой строки; нажмите и привяжите по одной</span>
+          <span><b style={{ color: 'var(--bad)' }}>? ошибка в коде</b> — контрольная цифра не сходится; нажмите и поправьте</span>
+          <span><b>✎ вбит вручную</b> · <b>уже в словаре</b> — делать нечего</span>
         </div>
       )}
+      {/* Место кончается молча: база бесплатного тарифа не бесконечная, а
+          весит в ней именно base64 фотографий. */}
+      {data?.photos?.count > 0 && (
+        <div className="muted2" style={{ margin: '0 2px 10px' }}>
+          фото хранится у {data.photos.count} накладных{data.photos.approx_bytes ? ` · ≈${mb(data.photos.approx_bytes)}` : ''}
+          {' '}— «Готово» удаляет фото
+        </div>
+      )}
+
+      {photo && <PhotoView src={photo} alt="Фото накладной" onClose={() => setPhoto(null)} />}
 
       {!rows.length && (
         <div className="empty">{reviewed ? 'Разобранных накладных пока нет' : 'Неразобранных накладных нет'}</div>
@@ -301,144 +312,119 @@ export default function Invoices({ onReload }) {
 
       {/* Раньше писали «показано 40 из 137», а посмотреть остальное было
           нечем. Объясняем, что список сам сократится по мере разбора. */}
-      {!reviewed && rows.length > 0 && data?.total != null && (
+      {!reviewed && rows.length > 0 && data?.total != null && data.total > rows.length && (
         <div className="muted2" style={{ marginBottom: 10 }}>
           показано {rows.length} из {data.total} — остальные появятся здесь по мере разбора
         </div>
       )}
-      {rows.map(r => (
-        <div className="card" key={r.id} style={{ marginBottom: 14 }}>
-          <div className="row" style={{ marginBottom: 10 }}>
-            <b>{r.supplier || 'Без поставщика'}</b>
-            <span className="muted2">
-              {r.item_count || 0} поз. · {r.created_at
-                ? new Date(r.created_at).toLocaleString('ru-RU',
-                  { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' })
-                : ''}
-              {r.model ? ` · ${r.model}` : ''}
-            </span>
-          </div>
-          <div className="row" style={{ alignItems: 'flex-start', gap: 16 }}>
-            {/* Фото открывается во весь экран: штрихкод на бумаге напечатан
-                мелко, и сверять его в снимке размером с ладонь невозможно. */}
-            {r.image_b64
-              ? <button className="photo-open" title="Открыть фото"
-                  onClick={() => setPhoto(`data:${r.image_mime || 'image/jpeg'};base64,${r.image_b64}`)}>
-                  <img alt="Фото накладной" src={`data:${r.image_mime || 'image/jpeg'};base64,${r.image_b64}`}
-                    style={{ maxWidth: 260, maxHeight: 360, borderRadius: 8, objectFit: 'contain' }} />
+      <div className="grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', alignItems: 'start' }}>
+      {rows.map(r => {
+        const items = r.items || []
+        const errors = items.filter(it => !it.code && it.code_bad).length
+        const src = r.image_b64 ? `data:${r.image_mime || 'image/jpeg'};base64,${r.image_b64}` : null
+        return (
+        <div className="card" key={r.id} style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div className="row" style={{ flexWrap: 'nowrap', alignItems: 'flex-start', gap: 12 }}>
+            {/* Миниатюра вместо снимка на весь экран: позиции видны сразу, а
+                фото во весь экран — по нажатию (щипок, двойное касание). */}
+            {src
+              ? <button className="thumb" title="Открыть фото" aria-label="Открыть фото накладной" onClick={() => setPhoto(src)}>
+                  <img alt="" src={src} />
                 </button>
-              : <div className="muted2">фото удалено</div>}
-            <div style={{ flex: 1, minWidth: 220 }}>
-              {(r.items || []).map((it, i) => (
-                <div key={i} className="row" style={{
-                  justifyContent: 'space-between', gap: 12, padding: '4px 0',
-                  borderBottom: '1px solid var(--line)', fontSize: 13,
-                  flexWrap: 'wrap',
-                }}>
-                  <span>
-                    {it.name || ''}
-                    {/* Кратность упаковки — то, из-за чего чаще всего ошибается
-                        приёмка: показываем её отдельно и заметно. */}
-                    {it.pack_size > 1 && <b style={{ color: 'var(--accent)' }}> ×{it.pack_size}</b>}
-                  </span>
-                  <span className="muted2" style={{ whiteSpace: 'nowrap' }}>
-                    {/* Состояние кода у КАЖДОЙ строки: иначе кнопка обещает
-                        меньше привязок, чем кодов видно на фотографии, и
-                        непонятно, каких именно строк не хватило. */}
-                    {it.code
-                      ? <b onClick={it.code_dup ? () => open(r.id, i, it.code) : undefined} style={{
-                          // Жёлтый — сам код читается и контрольная сумма сошлась,
-                          // но он достался ещё какому-то товару этой накладной:
-                          // ИИ протянул одно значение вниз по столбцу. Красный
-                          // приберегаем для НЕЧИТАЕМОГО кода (ниже) — это разные
-                          // беды, и одним цветом их путать нельзя.
-                          // Приглушённый — код есть, но привязывать нечего:
-                          // магазин этот товар уже знает.
-                          // Разобранное гаснет даже с задвоенным кодом: жёлтый
-                          // зовёт к работе, а работа тут уже сделана руками.
-                          color: it.code_done ? 'var(--mut2)' : it.code_dup ? 'var(--warn)' : 'var(--ok)',
-                          fontWeight: it.code_done ? 400 : 700,
-                          cursor: it.code_dup ? 'pointer' : undefined,
-                          fontVariantNumeric: 'tabular-nums',
-                        }} title={it.code_dup && !it.code_done
-                          ? 'Этот код стоит и у другой строки накладной. Если это один товар (бонус, другая фасовка) — всё верно, привяжите по одному. Если разные товары — распознавание протянуло код по столбцу, нажмите и вбейте настоящий'
-                          : !it.code_done ? 'Привяжется кнопкой'
-                            : it.code_state === 'rejected'
-                              ? 'Написание отклонено как мусор — вернуть можно в «Названиях» → «Отклонённые»'
-                              : (it.code_fixed ? 'Вбито вами с бумаги. ' : '')
-                                + 'Уже привязано — поменять код можно в «Названиях» → «Привязанные»'}>
-                          {it.code}{it.code_fixed ? ' ✎' : ''}{it.code_dup && !it.code_done ? ' ⧉' : ''}{' '}
-                        </b>
-                      : it.code_bad
-                        ? <b onClick={() => open(r.id, i, it.code_bad)} style={{ color: 'var(--bad)', cursor: 'pointer' }}
-                            title="Контрольная цифра не сходится — распознавание ошиблось в цифре. Нажмите, чтобы поправить и привязать">
-                            {it.code_bad} ?{' '}
-                          </b>
-                        : <span onClick={() => open(r.id, i, '')} style={{ cursor: 'pointer' }}
-                            title="Штрихкода в этой строке распознавание не вернуло. Нажмите, чтобы вбить его с бумаги">
-                            без кода{' '}
-                          </span>}
-                    <Money it={it} />
-                  </span>
+              : <div className="thumb" style={{ cursor: 'default', display: 'flex', alignItems: 'center', justifyContent: 'center', textAlign: 'center' }}>
+                  <span className="muted2" style={{ fontSize: 12 }}>фото удалено</span></div>}
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontSize: 16, fontWeight: 650, overflowWrap: 'anywhere' }}>{r.supplier || 'Без поставщика'}</div>
+              <div className="muted2" style={{ marginTop: 2 }}>
+                {r.item_count || items.length} {plural(r.item_count || items.length, ['позиция', 'позиции', 'позиций'])} · {when(r.created_at)}
+                {r.model ? ` · ${r.model}` : ''}
+              </div>
+              <div className="row" style={{ gap: 6, marginTop: 8 }}>
+                {r.code_count > 0 && <span className="why ok">{r.code_count} {plural(r.code_count, ['привяжется', 'привяжутся', 'привяжутся'])}</span>}
+                {r.code_dup_count > 0 && <span className="why warn">{r.code_dup_count} у двух строк</span>}
+                {errors > 0 && <span className="why bad">{errors} {plural(errors, ['ошибка', 'ошибки', 'ошибок'])}</span>}
+              </div>
+            </div>
+          </div>
+
+          <div className="list">
+            {items.map((it, i) => {
+              const lab = codeLabel(it)
+              const code = it.code || it.code_bad
+              return (
+                <div key={i} className="lr col" style={{ padding: '9px 12px', minHeight: 0 }}>
+                  <div className="line" style={{ alignItems: 'flex-start' }}>
+                    <div className="body">
+                      <div className="t wrap" style={{ fontSize: 14.5 }}>
+                        {it.name || ''}
+                        {/* Кратность упаковки — то, из-за чего чаще всего ошибается
+                            приёмка: показываем её отдельно и заметно. */}
+                        {it.pack_size > 1 && <b style={{ color: 'var(--accent)' }}> ×{it.pack_size}</b>}
+                      </div>
+                      <div className="m wrap" style={{ marginTop: 2 }}><Money it={it} /></div>
+                      {code && <div className="mono" style={{ color: lab.color, fontSize: 14, marginTop: 2, fontWeight: lab.tone === 'mut' ? 400 : 600 }}>{code}</div>}
+                    </div>
+                    {lab.edit
+                      ? <button className={'why ' + lab.tone} style={{ border: 0, cursor: 'pointer', font: 'inherit', fontSize: 13, fontWeight: 600 }}
+                          title="Нажмите, чтобы вбить или поправить код" onClick={() => open(r.id, i, code || '')}>{lab.text}</button>
+                      : <span className={'why ' + lab.tone}>{lab.text}</span>}
+                  </div>
                   {/* Чем красный код МОГ быть: замена одной цифры, прошедшая
-                      контрольную сумму и нашедшаяся в справочнике. Название
-                      рядом — чтобы согласиться глазами, а не вслепую. */}
+                      контрольную сумму и нашедшаяся в справочнике. */}
                   {it.code_fix?.length > 0 && edit !== `${r.id}:${i}` && (
-                    <div className="muted2" style={{ width: '100%', paddingBottom: 4 }}>
+                    <div className="muted2" style={{ paddingTop: 4 }}>
                       {it.code_fix.map(f => (
                         <div key={f.barcode} style={{ padding: '2px 0' }}>
-                          похоже, <b style={{ fontVariantNumeric: 'tabular-nums' }}>{f.barcode}</b> — {f.name}
+                          похоже, <b className="mono">{f.barcode}</b> — {f.name}
                           <button className="btn sm" style={{ marginLeft: 8 }}
                             onClick={() => { open(r.id, i, f.barcode) }}>подставить</button>
                         </div>
                       ))}
                     </div>
                   )}
-
                   {/* Правка кода на месте. Контрольную сумму тут не требуем:
-                      владелец держит накладную в руках, а панель — нет. Но если
-                      код не сходится, скажем об этом после привязки. */}
+                      владелец держит накладную в руках, а панель — нет. */}
                   {edit === `${r.id}:${i}` && (
-                    <div className="row" style={{ gap: 8, width: '100%', padding: '6px 0' }}>
+                    <div className="row" style={{ gap: 8, padding: '8px 0 2px', flexWrap: 'nowrap' }}>
                       <input value={val} onChange={e => setVal(e.target.value.replace(/\D/g, ''))}
-                        inputMode="numeric" autoFocus placeholder="Штрихкод с бумаги"
+                        inputMode="numeric" autoFocus placeholder="Штрихкод с бумаги" className="mono"
                         onKeyDown={e => { if (e.key === 'Enter') bindOne(r.id, i) }}
-                        style={{ flex: 1, minWidth: 140, fontVariantNumeric: 'tabular-nums' }} />
-                      <button className="btn sm pri" disabled={val.length < 8} onClick={() => bindOne(r.id, i)}>Привязать</button>
-                      <button className="btn sm ghost" onClick={() => setEdit(null)}>Отмена</button>
+                        style={{ flex: 1, minWidth: 0 }} />
+                      <button className="pill pri" disabled={val.length < 8} onClick={() => bindOne(r.id, i)}>Привязать</button>
+                      <button className="ib sm no" aria-label="Отмена" onClick={() => setEdit(null)}>{Icon.x}</button>
                     </div>
                   )}
                 </div>
-              ))}
-            </div>
+              )
+            })}
           </div>
-          <div className="row" style={{ marginTop: 12 }}>
-            {!reviewed && (
-              <button className="btn pri" disabled={busy === r.id} onClick={() => review(r.id)}>
-                {busy === r.id ? 'Секунду…' : 'Разобрано'}
-              </button>
-            )}
-            {/* Кнопка — только когда есть что привязывать. Но исчезнувшая
-                кнопка молчит о том, почему её нет: сделано или читать нечего.
-                Поэтому вместо неё пишем состояние словами. */}
+
+          <div className="row" style={{ flexWrap: 'nowrap' }}>
+            {/* Кнопка — только когда есть что привязывать. Исчезнувшая кнопка
+                молчит о том, почему её нет, — вместо неё состояние словами. */}
             {r.code_count > 0
-              ? <button className="btn" disabled={busy === r.id} onClick={() => bindCodes(r.id)}>
-                  Привязать коды ({r.code_count})
+              ? <button className="pill pri grow big" disabled={busy === r.id} onClick={() => bindCodes(r.id)}>
+                  Привязать {r.code_count} {plural(r.code_count, ['код', 'кода', 'кодов'])}
                 </button>
-              : r.code_dup_count > 0 && r.code_total === 0
-                ? <span className="muted2" style={{ alignSelf: 'center' }}>
-                    Кнопкой не привязать: {r.code_dup_count} код(ов) встречаются у нескольких
-                    строк. Проверьте по фото и привяжите по одному
-                  </span>
-                : r.code_total > 0
-                ? <span className="muted2" style={{ alignSelf: 'center' }}>
-                    Все коды этой накладной уже в словаре
-                  </span>
-                : null}
-            <button className="btn ghost" disabled={busy === r.id} onClick={() => remove(r.id)}>Удалить</button>
+              : <span className="muted2" style={{ flex: 1 }}>
+                  {r.code_dup_count > 0 && r.code_total === 0
+                    ? `Кнопкой не привязать: ${r.code_dup_count} ${plural(r.code_dup_count, ['код встречается', 'кода встречаются', 'кодов встречаются'])} у нескольких строк. Проверьте по фото и привяжите по одному`
+                    : r.code_total > 0 ? 'Все коды этой накладной уже в словаре' : 'Кодов для привязки нет'}
+                </span>}
+            <button className="ib" aria-label="Ещё действия" title="Ещё" disabled={busy === r.id}
+              onClick={() => setMenu(r.id)}>{Icon.more}</button>
           </div>
+          {!reviewed && (
+            <button className="bigbtn sec" disabled={busy === r.id} onClick={() => review(r.id)}>
+              {busy === r.id ? 'Секунду…' : 'Готово — удалить фото накладной'}
+            </button>
+          )}
         </div>
-      ))}
+        )
+      })}
+      </div>
+      {menu != null && <ActionMenu title={rows.find(r => r.id === menu)?.supplier || 'Накладная'} onClose={() => setMenu(null)}
+        items={[{ label: 'Удалить распознавание', icon: Icon.trash, bad: true, onClick: () => remove(menu) }]} />}
     </>
   )
 }

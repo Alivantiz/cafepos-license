@@ -4,20 +4,6 @@ import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { money } from './api'
 
-export function Tile({ label, value, hint, tone, onClick }) {
-  // Кликабельная плитка — не украшение: «Молчат 4» без перехода означало идти
-  // в «Клиенты» и выбирать фильтр руками, в главном же сценарии.
-  const Box = onClick ? 'button' : 'div'
-  return (
-    <Box className={'card' + (onClick ? ' tile-link' : '')} onClick={onClick}
-      type={onClick ? 'button' : undefined}>
-      <div className="tile-label">{label}</div>
-      <div className="tile-value" style={tone ? { color: `var(--${tone})` } : undefined}>{value}</div>
-      {hint && <div className="tile-hint">{hint}</div>}
-    </Box>
-  )
-}
-
 /**
  * Копирование одним значком. Слово «копировать» рядом с кодом лицензии не
  * помещалось в строку и уносило кнопку на следующую — код визуально
@@ -141,7 +127,7 @@ export function Chart({ days, height = 160 }) {
   const area = `${line} L${x(days.length - 1).toFixed(1)},${h - pad} L${x(0).toFixed(1)},${h - pad} Z`
   return (
     <>
-    <svg className="chart" viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" role="img"
+    <svg className="chart" style={{ height }} viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" role="img"
       aria-label={`Выручка по дням, максимум ${money(max)}`}>
       <path d={area} fill="var(--accent)" opacity=".12" />
       <path d={line} fill="none" stroke="var(--accent)" strokeWidth="2"
@@ -151,10 +137,12 @@ export function Chart({ days, height = 160 }) {
       <ellipse cx={Math.min(x(days.length - 1), w - 6)} cy={y(days[days.length - 1].revenue)}
         rx={w / 220} ry="3.5" fill="var(--accent)" />
     </svg>
-    <div className="row" style={{ justifyContent: 'space-between', marginTop: 6 }}>
+    {/* Подпись одной строкой: дата начала слева, итог справа — три
+        подписи вразброс на телефоне переносились на две строки. */}
+    <div className="row" style={{ justifyContent: 'space-between', marginTop: 6, flexWrap: 'nowrap' }}>
       <span className="muted2">{days[0].day.slice(8) + '.' + days[0].day.slice(5, 7)}</span>
-      <span className="muted2">максимум {money(max, true)}</span>
-      <span className="muted2">{money(days[days.length - 1].revenue, true)} — последний день</span>
+      <span className="muted2" style={{ textAlign: 'right' }}>
+        последний день {money(days[days.length - 1].revenue, true)} · макс. {money(max, true)}</span>
     </div>
     </>
   )
@@ -175,38 +163,188 @@ export function Spark({ days }) {
   )
 }
 
+/**
+ * Окно панели. На компьютере — по центру, как раньше; на телефоне — лист снизу
+ * (см. styles.css): кнопки у большого пальца. Лист закрывается смахиванием
+ * вниз за «ручку» или крестиком. Смахивание — только с ручки и шапки: тянуть за
+ * тело формы значило бы закрывать лист каждый раз, когда прокручиваешь поля.
+ */
 export function Modal({ title, onClose, children, keepOpen }) {
   useEffect(() => {
     const esc = e => { if (e.key === 'Escape' && !keepOpen) onClose() }
     addEventListener('keydown', esc)
     return () => removeEventListener('keydown', esc)
   }, [onClose, keepOpen])
+  const box = useRef(null)
+  const drag = useRef(null)
+  const onTouchStart = (e) => { drag.current = { y: e.touches[0].clientY, dy: 0 } }
+  const onTouchMove = (e) => {
+    const d = drag.current
+    if (!d || !box.current) return
+    d.dy = Math.max(0, e.touches[0].clientY - d.y)
+    box.current.classList.add('dragging')
+    box.current.style.transform = `translateY(${d.dy}px)`
+  }
+  const onTouchEnd = () => {
+    const d = drag.current
+    drag.current = null
+    if (!box.current || !d) return
+    box.current.classList.remove('dragging')
+    // Смахнул заметно — закрываем; чуть дёрнул — лист возвращается на место.
+    if (d.dy > 90) onClose()
+    else box.current.style.transform = ''
+  }
   const node = (
     // Клик по фону закрывает только там, где терять нечего. У форм промах мимо
     // окна стирал введённое без предупреждения — а у выпуска лицензии уносил
     // ещё и показанный код активации.
     <div className="backdrop" onClick={keepOpen ? undefined : onClose}>
-      <div className="modal" onClick={e => e.stopPropagation()}>
-        {/* Крестик обязателен: Escape на телефоне не нажать, а окно занимает
-            весь экран — промахнуться по фону некуда. Показываем и у keepOpen:
-            он защищает от СЛУЧАЙНОГО закрытия, а не от намеренного. */}
+      <div className="modal" ref={box} role="dialog" aria-label={typeof title === 'string' ? title : undefined}
+        onClick={e => e.stopPropagation()}>
         {/* Шапка НЕ прокручивается вместе с содержимым: у высокого окна
-            (выбор модели, выпуск лицензии) крестик уезжал за верхний край, и
-            закрыть его на телефоне становилось нечем — Escape там не нажать. */}
-        <div className="row modal-head" style={{ alignItems: 'flex-start' }}>
-          <h3 style={{ flex: 1, minWidth: 0 }}>{title}</h3>
-          <button className="btn sm ghost" onClick={onClose} aria-label="Закрыть" title="Закрыть"
-            style={{ marginLeft: 8, lineHeight: 1 }}>✕</button>
+            крестик уезжал за верхний край, и закрыть его на телефоне
+            становилось нечем — Escape там не нажать. Крестик есть и у
+            keepOpen: тот защищает от СЛУЧАЙНОГО закрытия, а не от намеренного. */}
+        <div className="grab-zone modal-head" onTouchStart={onTouchStart} onTouchMove={onTouchMove}
+          onTouchEnd={onTouchEnd} onTouchCancel={onTouchEnd}>
+          <div className="grab" aria-hidden="true" />
+          <div className="row" style={{ alignItems: 'flex-start', flexWrap: 'nowrap' }}>
+            <h3 style={{ flex: 1, minWidth: 0 }}>{title}</h3>
+            <button className="btn sm ghost" onClick={onClose} aria-label="Закрыть" title="Закрыть"
+              style={{ marginLeft: 8, lineHeight: 1 }}>✕</button>
+          </div>
         </div>
         <div className="modal-body">{children}</div>
       </div>
     </div>
   )
   // Окно рисуется в корне страницы, а не там, где его позвали. Окна вкладок
-  // (выбор модели, привязка кода) лежали ВНУТРИ прокручиваемой области, и на
-  // iPhone она их запирала: затемнение не накрывало шапку и панель разделов,
-  // а крестик оставался выше видимой части — закрыть было нечем.
+  // лежали ВНУТРИ прокручиваемой области, и на iPhone она их запирала:
+  // затемнение не накрывало шапку и панель разделов, а крестик оставался выше
+  // видимой части — закрыть было нечем.
   return typeof document === 'undefined' ? node : createPortal(node, document.body)
+}
+
+/** Меню «⋯»: редкие и опасные действия. items — [{label, hint, onClick, bad, icon}]. */
+export function ActionMenu({ title, items, onClose }) {
+  const main = items.filter(i => i && !i.bad)
+  const bad = items.filter(i => i && i.bad)
+  const pick = (it) => { onClose(); it.onClick() }
+  return (
+    <Modal title={title} onClose={onClose}>
+      {main.length > 0 && (
+        <div className="menu">
+          {main.map(it => (
+            <button key={it.label} className="it" disabled={it.disabled} onClick={() => pick(it)}>
+              {it.icon}{it.label}{it.hint && <span className="muted2">{it.hint}</span>}
+            </button>
+          ))}
+        </div>
+      )}
+      {/* Опасное — отдельным блоком и красным: рядом с «Отложить» оно
+          выглядело таким же безобидным. */}
+      {bad.length > 0 && (
+        <div className="menu">
+          {bad.map(it => (
+            <button key={it.label} className="it bad" disabled={it.disabled} onClick={() => pick(it)}>
+              {it.icon}{it.label}
+            </button>
+          ))}
+        </div>
+      )}
+      <button className="bigbtn sec" onClick={onClose}>Закрыть</button>
+    </Modal>
+  )
+}
+
+/** Сегменты с выбранным состоянием: срок, тема. opts — [[value, label, className?]]. */
+export function Seg({ value, onChange, opts, label }) {
+  return (
+    <div className="segc" role="radiogroup" aria-label={label}>
+      {opts.map(([v, text, cls]) => (
+        <button key={String(v)} type="button" role="radio" aria-checked={value === v}
+          className={(value === v ? 'on ' : '') + (cls || '')} onClick={() => onChange(v)}>{text}</button>
+      ))}
+    </div>
+  )
+}
+
+export function Switch({ on, onChange, disabled, label }) {
+  return <button type="button" role="switch" aria-checked={!!on} aria-label={label} disabled={disabled}
+    className={'switch' + (on ? ' on' : '')} onClick={() => onChange(!on)} />
+}
+
+/** Поле поиска со значком и крестиком очистки. */
+export function SearchBox({ value, onChange, placeholder, autoFocus }) {
+  return (
+    <div className="search">
+      {Icon.search}
+      <input value={value} placeholder={placeholder} autoFocus={autoFocus} aria-label={placeholder}
+        onChange={e => onChange(e.target.value)} enterKeyHint="search" />
+      {value && <button className="clear" aria-label="Очистить" onClick={() => onChange('')}>{Icon.x}</button>}
+    </div>
+  )
+}
+
+/**
+ * Содержимое шапки вместо заголовка: режим выбора («Выбрано 9 · Все 1 450»)
+ * и вход в категорию («‹ Проверка · Напитки»). Место (#topslot) держит App;
+ * пока слот не пуст, обычная шапка спрятана стилем.
+ */
+export function TopSlot({ children }) {
+  const [el, setEl] = useState(null)
+  useEffect(() => { setEl(document.getElementById('topslot')) }, [])
+  return el ? createPortal(children, el) : null
+}
+
+/**
+ * Совпадает ли медиазапрос — ширина экрана решает, таблица или строки,
+ * карточка сбоку или вместо списка. matchMedia может не быть: смоук-тест
+ * рисует вкладки без настоящего окна — тогда считаем экран широким.
+ */
+export function useMedia(q) {
+  const mq = () => (typeof window !== 'undefined' && window.matchMedia ? window.matchMedia(q) : null)
+  const [on, setOn] = useState(() => mq()?.matches ?? false)
+  useEffect(() => {
+    const m = mq()
+    if (!m?.addEventListener) return
+    const f = () => setOn(m.matches)
+    f()
+    m.addEventListener('change', f)
+    return () => m.removeEventListener('change', f)
+  }, [q])
+  return on
+}
+
+/** Сколько символов показывать от кода компьютера: хвоста хватает, полный — по нажатию. */
+export const tail = (s, n = 6) => '…' + String(s || '').slice(-n)
+
+/** Ссылка-звонок: только tel:, переписку владелец ведёт сам. */
+export const telHref = (phone) => `tel:${String(phone || '').replace(/[^\d+]/g, '')}`
+
+// Значки — штрихом, как в нижней панели: библиотеки иконок в панели нет.
+const S = (props) => (
+  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+    strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...props} />
+)
+export const Icon = {
+  check: <S><path d="M20 6 9 17l-5-5" /></S>,
+  x: <S><path d="M18 6 6 18M6 6l12 12" /></S>,
+  more: <S><circle cx="5" cy="12" r="1.3" fill="currentColor" /><circle cx="12" cy="12" r="1.3" fill="currentColor" /><circle cx="19" cy="12" r="1.3" fill="currentColor" /></S>,
+  phone: <S><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2Z" /></S>,
+  chevDown: <S><path d="m6 9 6 6 6-6" /></S>,
+  chevRight: <S><path d="m9 6 6 6-6 6" /></S>,
+  back: <S><path d="m15 18-6-6 6-6" /></S>,
+  search: <S><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></S>,
+  filter: <S><path d="M4 6h16M7 12h10M10 18h4" /></S>,
+  plus: <S><path d="M12 5v14M5 12h14" /></S>,
+  info: <S><circle cx="12" cy="12" r="9" /><path d="M12 16v-4M12 8h.01" /></S>,
+  clock: <S><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></S>,
+  eyeOff: <S><path d="M3 3l18 18M10.6 5.1A9.8 9.8 0 0 1 12 5c6 0 10 7 10 7a17 17 0 0 1-3.2 3.9M6.1 6.1C3.6 7.8 2 12 2 12s4 7 10 7a9.6 9.6 0 0 0 4.2-1" /><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" /></S>,
+  monitor: <S><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4" /></S>,
+  pencil: <S><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" /></S>,
+  ban: <S><circle cx="12" cy="12" r="9" /><path d="m5.6 5.6 12.8 12.8" /></S>,
+  trash: <S><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" /></S>,
 }
 
 // ── Подтверждение ─────────────────────────────────────────────────────
@@ -226,14 +364,14 @@ export function Confirms() {
   return (
     <Modal title={state.title || 'Подтвердите'} onClose={() => done(false)}>
       <div className="muted">{state.message}</div>
-      <div className="row">
+      <div className="btnrow">
         {/* Фокус на «Отмена», а не на подтверждении: случайный Enter не должен
             удалять. Подтверждение опасного действия — красное, чтобы не
             выглядело как «Сохранить». */}
-        <button className="btn ghost spacer" autoFocus onClick={() => done(false)}>
+        <button className="bigbtn sec" autoFocus onClick={() => done(false)}>
           {state.cancelText || 'Отмена'}
         </button>
-        <button className="btn danger" onClick={() => done(true)}>
+        <button className="bigbtn" style={{ background: 'var(--bad-fill)' }} onClick={() => done(true)}>
           {state.confirmText || 'Да'}
         </button>
       </div>
