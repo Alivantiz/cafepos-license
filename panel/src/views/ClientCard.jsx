@@ -3,7 +3,7 @@
 // было ~1650px прокрутки мимо журнала кассы, команд и плиток. Редкое и
 // опасное — в «⋯», обслуживание кассы и прочее — свёрнутыми разделами.
 import { useState } from 'react'
-import { api, useApi, fmtDate, daysLeft, daysAgo, money, agoText, agoFine, plural, paidClaim, hhmm } from '../api'
+import { api, useApi, fmtDate, daysLeft, daysAgo, money, agoText, agoFine, plural, paidClaim, hhmm, isPaySos, sosText } from '../api'
 import { Chart, Tag, Modal, toast, confirmDialog, calendar, CopyBtn, ActionMenu, Icon, Seg, TopSlot, telHref } from '../ui'
 
 // Касса сообщила о беде и с тех пор не выходила на связь. «Связь» ставит
@@ -190,13 +190,13 @@ export default function ClientCard({ c, kaspiPhone, cities, onBack, onChanged, o
       {/* SOS: касса сама сообщила, что заблокирована или на отсрочке. Свежее
           недели — тревога; если с тех пор вышла на связь — беда позади, и
           красным кричать не о чем: к вечно красному привыкают. */}
-      {c.last_sos && daysAgo(c.last_sos_at) != null && daysAgo(c.last_sos_at) <= 7 && (() => {
-        const what = c.last_sos.grace
-          ? `${c.last_sos.grace} (дорабатывала смену по отсрочке)` : c.last_sos.status
+      {c.last_sos && !isPaySos(c) && daysAgo(c.last_sos_at) != null && daysAgo(c.last_sos_at) <= 7 && (() => {
+        // Кончившийся срок не показываем как поломку: он и так виден в сроке
+        const what = sosText(c) + (c.last_sos.grace ? ' (дорабатывала смену по отсрочке)' : '')
         if (!sos) {
           return (
             <div className="muted2" style={{ marginBottom: 14 }}>
-              Касса сообщала о проблеме {agoText(c.last_sos_at)} (статус {what},
+              Касса сообщала о проблеме {agoText(c.last_sos_at)} ({what},
               версия {c.last_sos.app || '—'}) — с тех пор вышла на связь и работает.
             </div>
           )
@@ -205,7 +205,7 @@ export default function ClientCard({ c, kaspiPhone, cities, onBack, onChanged, o
           <div className="plate bad" style={{ marginBottom: 14 }}>
             <b>Касса сообщала о проблеме</b>{' '}
             <span style={{ color: 'var(--mut)' }}>{agoText(c.last_sos_at)} · версия {c.last_sos.app || '—'}</span>
-            <div style={{ marginTop: 4, color: 'var(--mut)' }}>статус: <b>{what}</b> · журнал и перезапуск — в «Обслуживании кассы» ниже</div>
+            <div style={{ marginTop: 4, color: 'var(--mut)' }}><b>{what}</b> · журнал и перезапуск — в «Обслуживании кассы» ниже</div>
           </div>
         )
       })()}

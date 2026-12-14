@@ -1546,7 +1546,25 @@ function testPushEvents() {
   // SOS: ключ включает время — вторая авария у той же кассы это новое событие.
   const a = pushEvents({ licenses: [lic({ last_sos_at: new Date(now - 3600e3).toISOString(), last_sos: { status: 'blocked' } })] }, now)
   assert.strictEqual(a.length, 1)
-  assert.ok(a[0].body.includes('Марал') && a[0].body.includes('blocked'))
+  assert.ok(a[0].body.includes('Марал') && a[0].body.includes('не запускается'), 'неизвестный код — по-русски, без «blocked»')
+  const inv = pushEvents({ licenses: [lic({ last_sos_at: new Date(now - 3600e3).toISOString(), last_sos: { status: 'invalid' } })] }, now)
+  assert.ok(inv[0].title === 'Касса не работает' && inv[0].body.includes('лицензия не прошла проверку'))
+
+  // Кончился срок — не «Касса не работает»: ни в льготные сутки (valid+grace
+  // expired), ни после. Одно «Лицензия истекла» на срок; продлили или клиент
+  // нажал «Я оплатил» — молчим.
+  const past = new Date(now - 2 * 3600e3).toISOString()
+  const sosAt = new Date(now - 3600e3).toISOString()
+  const grace = pushEvents({ licenses: [lic({ expires_at: past, last_sos_at: sosAt, last_sos: { status: 'valid', grace: 'expired' } })] }, now)
+  assert.strictEqual(grace.length, 1)
+  assert.ok(grace[0].title === 'Лицензия истекла' && grace[0].body.includes('последние сутки') && !/valid|expired/.test(grace[0].body))
+  const shut = pushEvents({ licenses: [lic({ expires_at: past, last_sos_at: sosAt, last_sos: { status: 'expired' } })] }, now)
+  assert.ok(shut[0].title === 'Лицензия истекла' && shut[0].body.includes('касса закрыта'))
+  assert.strictEqual(shut[0].key, grace[0].key, 'на один срок — одно уведомление, сколько бы SOS ни пришло')
+  const renewed = pushEvents({ licenses: [lic({ expires_at: new Date(now + 30 * day).toISOString(), last_sos_at: sosAt, last_sos: { status: 'expired' } })] }, now)
+  assert.ok(!renewed.some(e => e.title === 'Лицензия истекла' || e.title === 'Касса не работает'), 'уже продлили — молчим')
+  const claimed = pushEvents({ licenses: [lic({ expires_at: past, paid_claim_at: sosAt, last_sos_at: sosAt, last_sos: { status: 'expired' } })] }, now)
+  assert.ok(!claimed.some(e => e.title === 'Лицензия истекла'), 'нажал «Я оплатил» — хватает «Клиент оплатил»')
   const b = pushEvents({ licenses: [lic({ last_sos_at: new Date(now - 2 * day).toISOString(), last_sos: {} })] }, now)
   assert.strictEqual(b.length, 0, 'позавчерашний SOS — уже не новость')
 

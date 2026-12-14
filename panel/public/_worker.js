@@ -770,6 +770,19 @@ async function patchRenewed(db, filter, patch) {
 // названия) — работа в очереди, она подождёт до утра.
 export const EXPIRE_SOON_DAYS = 3
 
+// Что касса сообщила в SOS — по-русски. Кончившийся срок — не поломка, а
+// неоплата: касса шлёт SOS и в льготные сутки (status valid, grace expired),
+// и после них (expired), и раньше это приходило как «Касса не работает:
+// valid / expired» — тревога там, где нужен просто платёж.
+export const SOS_TEXT = {
+  invalid: 'лицензия не прошла проверку', machine_mismatch: 'лицензия от другого компьютера',
+  clock_tampered: 'неверная дата на компьютере', missing: 'нет лицензии', revoked: 'лицензия отозвана',
+  trial_unconfirmed: 'пробный период не подтверждён — нет интернета', server_error: 'не удалось проверить лицензию',
+}
+const PAY_SOS = new Set(['expired', 'trial_expired'])
+export const sosState = (l) => l?.last_sos?.grace || l?.last_sos?.status || null
+export const isPaySos = (l) => PAY_SOS.has(sosState(l))
+
 export function pushEvents({ licenses = [], requests = [] }, now = Date.now()) {
   const out = []
   const day = 86400000
@@ -777,14 +790,31 @@ export function pushEvents({ licenses = [], requests = [] }, now = Date.now()) {
     // Касса сама сказала «мне плохо». Ключ включает время SOS: второй сигнал
     // от той же кассы — это новая авария, а не повтор старой.
     if (l.last_sos_at && now - new Date(l.last_sos_at).getTime() < day) {
-      const why = l.last_sos?.status || l.last_sos?.reason || 'не запускается'
-      out.push({
-        key: `sos:${l.id}:${l.last_sos_at}`,
-        title: 'Касса не работает',
-        body: `${l.customer || l.machine_id || l.id}: ${why}`,
-        tag: 'sos',
-        url: '/#/clients/' + encodeURIComponent(l.id),
-      })
+      const name = l.customer || l.machine_id || l.id
+      if (isPaySos(l)) {
+        // Кончился срок. Уже продлили (срок в будущем) или клиент нажал «Я
+        // оплатил» (об этом своё уведомление) — молчим. Иначе одно
+        // уведомление на этот срок, а не на каждый SOS раз в час.
+        const renewed = l.expires_at && new Date(l.expires_at).getTime() > now
+        if (!renewed && !l.paid_claim_at) {
+          out.push({
+            key: `lapsed:${l.id}:${l.expires_at || ''}`,
+            title: 'Лицензия истекла',
+            body: `${name}: ${l.last_sos?.grace ? 'касса работает последние сутки' : 'касса закрыта'} — ждёт оплаты`,
+            tag: 'expire',
+            url: '/#/clients/' + encodeURIComponent(l.id),
+          })
+        }
+      } else {
+        const st = sosState(l)
+        out.push({
+          key: `sos:${l.id}:${l.last_sos_at}`,
+          title: 'Касса не работает',
+          body: `${name}: ${SOS_TEXT[st] || 'не запускается'}${l.last_sos?.grace ? ' (пока работает по отсрочке)' : ''}`,
+          tag: 'sos',
+          url: '/#/clients/' + encodeURIComponent(l.id),
+        })
+      }
     }
     // Клиент нажал на кассе «Я оплатил» (функция pay-claim). Ключ включает
     // время нажатия: повтор через полчаса — новое напоминание, а повторный
@@ -800,7 +830,9 @@ export function pushEvents({ licenses = [], requests = [] }, now = Date.now()) {
     }
     if (!l.revoked && !l.hidden && l.expires_at) {
       const left = Math.ceil((new Date(l.expires_at).getTime() - now) / day)
-      if (left >= 0 && left <= EXPIRE_SOON_DAYS) {
+      // Только пока срок не прошёл: после — «Лицензия истекла» (SOS выше),
+      // а не «сегодня последний день» вдобавок к нему
+      if (new Date(l.expires_at).getTime() > now && left <= EXPIRE_SOON_DAYS) {
         out.push({
           key: `exp:${l.id}:${l.expires_at}`,
           title: 'Заканчивается подписка',

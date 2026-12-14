@@ -6,7 +6,7 @@
 // Звонков и WhatsApp здесь нет намеренно: сводка — про решения, звонят из
 // карточки клиента.
 import { useState } from 'react'
-import { daysLeft, daysAgo, money, fmtDate, isLive, plural, paidClaim, agoFine, useApi } from '../api'
+import { daysLeft, daysAgo, money, fmtDate, isLive, plural, paidClaim, agoFine, useApi, isPaySos, sosText } from '../api'
 import { Chart, Icon, calendar } from '../ui'
 import { RenewSheet, sosActive } from './ClientCard'
 import { ApproveModal, isWaiting, whenText } from './Requests'
@@ -44,7 +44,8 @@ export default function Summary({ data, onOpen, onFilter, onChanged }) {
     .sort((a, b) => String(b.paid_claim_at).localeCompare(String(a.paid_claim_at)))
   const requests = (req.data?.rows || []).filter(isWaiting)
   // Касса сама сообщила о беде за последние сутки и с тех пор не ожила.
-  const broken = licenses.filter(c => sosActive(c, 1))
+  // Кончившийся срок сюда не попадает: это неоплата, она в «Истекают»
+  const broken = licenses.filter(c => sosActive(c, 1) && !isPaySos(c))
   const todo = paid.length + requests.length + broken.length
 
   // Свои деньги, а не чужие: сколько получено за месяц и сколько ждать.
@@ -118,7 +119,7 @@ export default function Summary({ data, onOpen, onFilter, onChanged }) {
                 <div className="body">
                   <div className="t">{c.customer}</div>
                   <div className="m" style={{ color: 'var(--bad)' }}>
-                    {c.last_sos?.grace ? 'дорабатывает по отсрочке' : (c.last_sos?.status || 'не запускается')} · {agoFine(c.last_sos_at)}
+                    {sosText(c)}{c.last_sos?.grace ? ' · пока работает' : ''} · {agoFine(c.last_sos_at)}
                   </div>
                 </div>
                 <span className="chev">{Icon.chevRight}</span>

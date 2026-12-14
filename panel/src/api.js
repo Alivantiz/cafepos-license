@@ -89,6 +89,16 @@ export const isLive = (c) =>
  * ещё не стёрли (продлили другим путём). Старше недели — уже не «ждёт»:
  * висящая вечно пометка приучила бы её не читать.
  */
+// SOS кассы по-русски; кончившийся срок — неоплата, а не поломка (см. воркер)
+export const SOS_TEXT = {
+  invalid: 'лицензия не прошла проверку', machine_mismatch: 'лицензия от другого компьютера',
+  clock_tampered: 'неверная дата на компьютере', missing: 'нет лицензии', revoked: 'лицензия отозвана',
+  trial_unconfirmed: 'пробный период не подтверждён — нет интернета', server_error: 'не удалось проверить лицензию',
+}
+export const sosState = (c) => c?.last_sos?.grace || c?.last_sos?.status || null
+export const isPaySos = (c) => ['expired', 'trial_expired'].includes(sosState(c))
+export const sosText = (c) => SOS_TEXT[sosState(c)] || 'не запускается'
+
 export function paidClaim(c) {
   const at = c?.paid_claim_at
   if (!at || (daysAgo(at) ?? 99) > 7) return null
