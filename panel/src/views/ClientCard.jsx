@@ -46,7 +46,6 @@ function Fold({ title, sub, open, children }) {
 export default function ClientCard({ c, kaspiPhone, cities, onBack, onChanged, onIssueFor, missingCols, points = [], licenses = [], side }) {
   const [renew, setRenew] = useState(false)
   const [edit, setEdit] = useState(false)
-  const [snooze, setSnooze] = useState(false)
   const [menu, setMenu] = useState(false)
   const [notes, setNotes] = useState(c.notes || '')
   const [busy, setBusy] = useState(false)
@@ -119,16 +118,6 @@ export default function ClientCard({ c, kaspiPhone, cities, onBack, onChanged, o
     onBack()
   }
 
-  // Отложенный клиент остаётся в списках и в цифрах — это пометка «позвонил,
-  // договорились», до даты он не напоминает о себе.
-  const snoozedTill = c.snoozed_until && c.snoozed_until > new Date().toISOString().slice(0, 10)
-    ? c.snoozed_until : null
-  const unsnooze = async () => {
-    setBusy(true)
-    try { await api('edit', { id: c.id, snoozed_until: null }); toast.ok('Отсрочка снята'); onChanged() }
-    catch (e) { toast.err(e.message) } finally { setBusy(false) }
-  }
-
   const paidAt = trial ? null : paidClaim(c)
   const grow = c.prevRevenue7 > 0 ? Math.round((c.revenue7 - c.prevRevenue7) / c.prevRevenue7 * 100) : null
   const why = expiryWhy(c)
@@ -141,9 +130,6 @@ export default function ClientCard({ c, kaspiPhone, cities, onBack, onChanged, o
   const cmdPending = c.cmd_requested_at && (!c.cmd_done_at || new Date(c.cmd_done_at) < new Date(c.cmd_requested_at))
 
   const menuItems = [
-    snoozedTill
-      ? { label: 'Снять отсрочку', hint: `до ${fmtDate(snoozedTill)}`, icon: Icon.clock, onClick: unsnooze }
-      : { label: 'Отложить', hint: 'не напоминать до…', icon: Icon.clock, onClick: () => setSnooze(true) },
     { label: c.hidden ? 'Вернуть в список' : 'Скрыть из списков', hint: c.hidden ? '' : 'тестовая касса', icon: Icon.eyeOff, onClick: () => setHidden(!c.hidden) },
     c.machine_id && { label: 'Перенести на новый компьютер', icon: Icon.monitor, onClick: unbind },
     { label: 'Изменить имя, телефон, город', icon: Icon.pencil, onClick: () => setEdit(true) },
@@ -170,7 +156,6 @@ export default function ClientCard({ c, kaspiPhone, cities, onBack, onChanged, o
             : <span className="why mut">цена не указана</span>)}
           {c.city && <span className="why mut">{c.city}</span>}
           {c.hidden && <span className="why mut">скрыта из сводки</span>}
-          {snoozedTill && <span className="why mut">отложен до {fmtDate(snoozedTill)}</span>}
         </div>
       </div>
 
@@ -336,8 +321,6 @@ export default function ClientCard({ c, kaspiPhone, cities, onBack, onChanged, o
         onClose={() => setRenew(false)} onDone={onChanged} />}
       {edit && <EditModal c={c} cities={cities} onClose={() => setEdit(false)}
         onDone={() => { setEdit(false); onChanged() }} />}
-      {snooze && <SnoozeModal c={c} onClose={() => setSnooze(false)}
-        onDone={() => { setSnooze(false); onChanged() }} />}
     </>
   )
 }
@@ -525,40 +508,6 @@ function LogRequest({ c, onDone, missingCols = [] }) {
         </details>
       )}
     </div>
-  )
-}
-
-function SnoozeModal({ c, onClose, onDone }) {
-  const plus = (d) => new Date(Date.now() + d * 86400000).toISOString().slice(0, 10)
-  const [date, setDate] = useState(plus(7))
-  const [busy, setBusy] = useState(false)
-  const go = async () => {
-    setBusy(true)
-    try { await api('edit', { id: c.id, snoozed_until: date }); toast.ok('Отложено'); onDone() }
-    catch (e) { toast.err(e.message); setBusy(false) }
-  }
-  return (
-    <Modal title="Отложить до даты" onClose={onClose} keepOpen>
-      <div className="muted2">
-        «{c.customer}» до этой даты помечен как «договорились» — в карточке видно, до
-        какого числа. В списке клиентов и в цифрах он остаётся.
-      </div>
-      <div className="row">
-        {[3, 7, 30].map(d => (
-          <button key={d} className={'btn sm' + (date === plus(d) ? ' on' : '')} aria-pressed={date === plus(d)}
-            onClick={() => setDate(plus(d))}>
-            {d === 30 ? 'месяц' : d + ' дн'}
-          </button>
-        ))}
-      </div>
-      <label>До<input type="date" value={date} onChange={e => setDate(e.target.value)} /></label>
-      <div className="row">
-        <button className="btn ghost spacer" onClick={onClose}>Отмена</button>
-        <button className="btn pri" disabled={busy || !date} onClick={go}>
-          {busy ? 'Секунду…' : 'Отложить'}
-        </button>
-      </div>
-    </Modal>
   )
 }
 
