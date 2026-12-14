@@ -1,7 +1,7 @@
 // Главная — не список, а ответ на вопрос «что сегодня требует внимания».
 // Прежняя панель открывалась таблицей лицензий, отсортированной по дате
 // создания: чтобы понять, кому звонить, приходилось читать её глазами целиком.
-import { daysLeft, daysAgo, money, fmtDate, isLive, plural } from '../api'
+import { daysLeft, daysAgo, money, fmtDate, isLive, plural, paidClaim, hhmm } from '../api'
 import { Tile, Chart, Tag, calendar } from '../ui'
 
 export default function Summary({ data, onOpen, onFilter }) {
@@ -24,6 +24,8 @@ export default function Summary({ data, onOpen, onFilter }) {
   const lost = licenses.filter(c =>
     !c.revoked && c.expires_at && daysLeft(c.expires_at) <= -30).length
   const hotTrials = trials.filter(t => (t.receipts7 || 0) > 0)
+  // Нажали на кассе «Я оплатил»: касса стоит, клиент ждёт — это первым
+  const paid = licenses.filter(c => paidClaim(c))
 
   // Свои деньги, а не чужие. Оборот парка красив, но это выручка клиентов —
   // на неё нельзя ни жить, ни планировать. Считаем то, что приходит тебе:
@@ -89,6 +91,7 @@ export default function Summary({ data, onOpen, onFilter }) {
       <Upcoming licenses={licenses} onOpen={onOpen} />
 
       <Attention title="Требует внимания сегодня" today={today} items={[
+        ...paid.map(c => ({ c, why: `оплатил(а) в ${hhmm(c.paid_claim_at)} — проверьте Kaspi`, tone: 'bad', urgent: true })),
         ...expired.map(c => ({ c, why: 'лицензия истекла', tone: 'bad' })),
         ...expiring.map(c => ({ c, why: `истекает через ${daysLeft(c.expires_at)} дн`, tone: 'warn' })),
         // Пустая дата — не «нет продаж null дн», а «ни одной продажи»: касса
@@ -160,11 +163,14 @@ function Attention({ title, items, onOpen, today }) {
     if (!merged.has(key)) merged.set(key, { c: it.c, whys: [], tone: it.tone })
     merged.get(key).whys.push(it.why)
     if (it.tone === 'bad') merged.get(key).tone = 'bad'
+    if (it.urgent) merged.get(key).urgent = true
   }
   // Отложенные: про них уже позвонили и договорились. Оставлять их в блоке
   // значило приучить владельца не читать блок вообще — «там всегда те же».
   const all = [...merged.values()]
-  const list = all.filter(x => !(x.c.snoozed_until && x.c.snoozed_until > today))
+  // «Оплатил» откладыванием не прячется: договорённость была о звонке, а
+  // теперь клиент заплатил и стоит с закрытой кассой.
+  const list = all.filter(x => x.urgent || !(x.c.snoozed_until && x.c.snoozed_until > today))
   const snoozed = all.length - list.length
   return (
     <div className="card">

@@ -82,6 +82,21 @@ export function plural(n, [one, few, many]) {
 export const isLive = (c) =>
   c.kind !== 'trial' && !c.revoked && (c.expires_at === null || daysLeft(c.expires_at) > 0)
 
+/**
+ * Клиент нажал на кассе «Я оплатил» и ждёт продления. Возвращает время
+ * нажатия или null. Продление в панели стирает отметку само (patchRenewed в
+ * воркере), а запись в истории после нажатия гасит её и тогда, когда колонку
+ * ещё не стёрли (продлили другим путём). Старше недели — уже не «ждёт»:
+ * висящая вечно пометка приучила бы её не читать.
+ */
+export function paidClaim(c) {
+  const at = c?.paid_claim_at
+  if (!at || (daysAgo(at) ?? 99) > 7) return null
+  if ((c.renewals || []).some(r => r.created_at && r.created_at > at)) return null
+  return at
+}
+export const hhmm = (s) => new Date(s).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
+
 /** Тенге без копеек. Крупные суммы сокращаем — в таблице важен порядок,
  *  а не точная цифра; точная видна в карточке. */
 export function money(n, short = false) {

@@ -182,6 +182,34 @@ async function testServerRoutes() {
     assert.ok(renewed, 'срок лицензии при этом реально сдвинут')
   }
 
+  // Продление снимает пометку «Я оплатил». Колонки может не быть — тогда
+  // продление всё равно проходит, вторым запросом без пометки.
+  for (const hasColumn of [true, false]) {
+    const real = global.fetch
+    const patches = []
+    global.fetch = async (url, init) => {
+      const u = String(url)
+      if (u.includes('license_renewals')) return new Response(null, { status: 201 })
+      if (init?.method === 'PATCH') {
+        const body = JSON.parse(init.body)
+        patches.push(body)
+        if ('paid_claim_at' in body && !hasColumn) return new Response('{"code":"PGRST204"}', { status: 400 })
+        return new Response(null, { status: 204 })
+      }
+      return new Response(JSON.stringify([{ customer: 'Кафе', expires_at: null }]), { status: 200 })
+    }
+    const r = await authed('/api/renew', { id: 'x', days: 30 })
+    global.fetch = real
+    assert.strictEqual(r.status, 200, 'продление проходит ' + (hasColumn ? 'с колонкой' : 'без колонки paid_claim_at'))
+    assert.strictEqual(patches[0].paid_claim_at, null, 'пометка «оплатил» снимается вместе со сдвигом срока')
+    assert.ok(patches[0].expires_at, 'в том же запросе — новый срок')
+    if (hasColumn) assert.strictEqual(patches.length, 1)
+    else {
+      assert.strictEqual(patches.length, 2, 'без колонки — повтор без пометки')
+      assert.ok(!('paid_claim_at' in patches[1]) && patches[1].expires_at, 'срок всё равно сдвинут')
+    }
+  }
+
   const renewNoDays = await authed('/api/renew', { id: 'x' })
   assert.strictEqual(renewNoDays.status, 400, 'продление без числа дней — отказ')
 
@@ -211,6 +239,7 @@ async function testServerRoutes() {
     assert.strictEqual(out.count, 2)
     assert.ok(patched.url.includes('point_id=eq.p1'), 'сдвигаются все кассы точки одним запросом')
     assert.strictEqual(patched.body.expires_at, expect)
+    assert.strictEqual(patched.body.paid_claim_at, null, 'продление точки снимает «оплатил» у всех её касс')
     assert.strictEqual(journal.length, 2, 'в истории — у каждой кассы')
     assert.deepStrictEqual(journal.map(j => j.amount), [10000, null], 'сумма — один раз')
     assert.ok(journal[1].days >= 59, 'отстававшая касса дотянута до общей даты')
@@ -465,6 +494,9 @@ async function testServerRoutes() {
     if (u.endsWith('/functions/v1/activate')) {
       return new Response(JSON.stringify({ version: '1', table_licenses: 'ok', signing_key: 'missing' }), { status: 200 })
     }
+    if (u.endsWith('/functions/v1/pay-claim')) {
+      return new Response(JSON.stringify({ version: '1', table_licenses: 'ok', paid_claim_column: 'missing' }), { status: 200 })
+    }
     return new Response(JSON.stringify({ version: '1' }), { status: 200 })
   }
   const cloud = await authed('/api/cloud')
@@ -472,13 +504,15 @@ async function testServerRoutes() {
 
   assert.strictEqual(cloud.status, 200, '/api/cloud should answer 200')
   const cl = await cloud.json()
-  assert.strictEqual(cl.rows.length, 6, 'cloud check should probe all six functions')
+  assert.strictEqual(cl.rows.length, 7, 'cloud check should probe all seven functions')
   const byName = Object.fromEntries(cl.rows.map(r => [r.name, r]))
   assert.strictEqual(byName.trial.verdict, 'не выложена', '404 should read as "not deployed"')
   assert.strictEqual(byName.status.verdict, 'старая версия — выложите заново', 'answer without a version should read as stale')
   assert.strictEqual(byName.claim.ok, true, 'a versioned healthy answer should read as working')
   assert.strictEqual(byName.activate.ok, false, 'missing signing key should mark activate as broken')
   assert.ok(byName.activate.verdict.includes('LICENSE_PRIVATE_KEY'), 'activate verdict should name the missing key')
+  assert.strictEqual(byName['pay-claim'].ok, false, 'без колонки paid_claim_at «Я оплатил» не работает')
+  assert.ok(byName['pay-claim'].verdict.includes('paid_claim_at'), 'и вердикт называет колонку')
 
   console.log('серверные маршруты: OK')
 }
@@ -1531,6 +1565,23 @@ function testPushEvents() {
   const k2 = pushEvents({ licenses: [lic({ expires_at: soon })] }, now + 3600e3)[0].key
   assert.strictEqual(k1, k2, 'ключ не зависит от момента проверки')
 
+  // «Я оплатил» с кассы: будим сразу, ключ — время нажатия (повтор через
+  // полчаса — новое напоминание), вчерашнее нажатие уже не новость.
+  const paidAt = new Date(now - 60e3).toISOString()
+  const p = pushEvents({ licenses: [lic({ paid_claim_at: paidAt })] }, now)
+  assert.strictEqual(p.length, 1)
+  assert.strictEqual(p[0].key, `paid:L1:${paidAt}`)
+  assert.strictEqual(p[0].title, 'Клиент оплатил')
+  assert.strictEqual(p[0].tag, 'paid')
+  assert.strictEqual(p[0].url, '/#/clients/L1')
+  assert.ok(p[0].body.includes('Марал') && p[0].body.includes('проверьте Kaspi'), p[0].body)
+  assert.strictEqual(pushEvents({ licenses: [lic({ paid_claim_at: new Date(now - 2 * day).toISOString() })] }, now).length, 0,
+    'позавчерашнее «оплатил» не будит')
+  assert.strictEqual(pushEvents({ licenses: [lic({ paid_claim_at: null })] }, now).length, 0, 'нет отметки — нет события')
+  const later = new Date(now - 10e3).toISOString()
+  assert.notStrictEqual(pushEvents({ licenses: [lic({ paid_claim_at: later })] }, now)[0].key, p[0].key,
+    'новое нажатие (через полчаса) — новый ключ')
+
   const r = pushEvents({ requests: [{ machine_id: 'M1', shop: 'Гулдер', city_raw: 'Шиели' }] }, now)
   assert.strictEqual(r[0].key, 'req:M1')
   assert.ok(r[0].body.includes('Гулдер') && r[0].body.includes('Шиели'))
@@ -1575,6 +1626,36 @@ async function testPushCheckRoute() {
     assert.strictEqual(seen.events, 1, 'событие нашли')
     assert.strictEqual(seen.fresh, 0, 'но про него уже уведомляли')
     assert.strictEqual(pushed, 0, 'и второй раз не шлём')
+
+    // «Я оплатил»: выборка по paid_claim_at находит кассу, событие paid
+    // заявляется в push_state. Колонки нет (SQL не выполнен) — пусто, не 502.
+    for (const hasColumn of [true, false]) {
+      let claimed = []
+      const paidAt = new Date(Date.now() - 60e3).toISOString()
+      global.fetch = async (url, init) => {
+        const u = String(url)
+        if (u.includes('push_subs')) return new Response(JSON.stringify([{ endpoint: 'https://push.test/1', p256dh: 'x', auth: 'y' }]), { status: 200 })
+        if (u.includes('activation_requests')) return new Response('[]', { status: 200 })
+        if (u.includes('paid_claim_at=gte.')) {
+          return hasColumn
+            ? new Response(JSON.stringify([{ id: 'L9', customer: 'Айгерим', paid_claim_at: paidAt, revoked: false, hidden: false }]), { status: 200 })
+            : new Response('{"code":"42703"}', { status: 400 })
+        }
+        if (u.includes('licenses')) return new Response('[]', { status: 200 })
+        if (u.includes('push_state') && init?.method === 'POST') { claimed = JSON.parse(init.body); return new Response('[]', { status: 201 }) }
+        return new Response('[]', { status: 200 })
+      }
+      const res = await call()
+      assert.strictEqual(res.status, 200)
+      const out = await res.json()
+      if (hasColumn) {
+        assert.strictEqual(out.events, 1, 'оплатившего клиента нашли')
+        assert.deepStrictEqual(claimed.map(c => c.key), [`paid:L9:${paidAt}`], 'ключ события — лицензия и время нажатия')
+      } else {
+        assert.strictEqual(out.ok, true, 'без колонки проверка не падает')
+        assert.strictEqual(out.events, 0)
+      }
+    }
   } finally { global.fetch = real }
   console.log('маршрут проверки событий: OK')
 }
@@ -1708,6 +1789,13 @@ async function testSummaryReasons() {
   assert.ok(!/null/.test(html), 'в причинах не должно быть «null»')
   assert.ok(html.includes('ни одной продажи'), 'касса без единого чека — это «ни одной продажи»')
   assert.ok(html.includes('нет продаж 5 дн'), 'а торговавшая пять дней назад — с числом дней')
+
+  // «Я оплатил» — в блоке внимания, даже у отложенного клиента
+  const paidAt = new Date(Date.now() - 2 * 60000).toISOString()
+  const withPaid = renderToString(React.createElement(Summary, { onOpen() {}, onFilter() {}, data: { ...data,
+    licenses: [...data.licenses, { subject: 'C', id: 'C', customer: 'Айгерим', expires_at: new Date(Date.now() - 86400000).toISOString(),
+      telemetry: true, last_sale_at: null, paid_claim_at: paidAt, snoozed_until: '2999-01-01' }] } }))
+  assert.ok(withPaid.includes('Айгерим') && withPaid.includes('проверьте Kaspi'), 'оплативший — в «требует внимания»')
   console.log('причины в сводке: OK')
 }
 
@@ -1919,6 +2007,19 @@ async function testClientCardRender() {
   }))
   assert.ok(noCols.includes('нет колонок под команды'), 'нет колонок — сказано прямо')
   assert.ok(!/var\(--bad\)[^]{0,80}сообщала/.test(recovered), 'и не красным')
+
+  // «Я оплатил» с кассы: пометка со временем и кнопкой продления. После
+  // продления (запись в истории позже нажатия) и без колонки — пометки нет.
+  const paidAt = new Date(Date.now() - 4 * 60000).toISOString()
+  const hm = new Date(paidAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
+  const paid = renderToString(React.createElement(ClientCard, { ...base, missingCols: [], c: { ...c, paid_claim_at: paidAt } }))
+  assert.ok(paid.includes(`Оплатил(а) в ${hm} — проверьте Kaspi`), 'пометка «оплатил» со временем нажатия')
+  assert.ok((paid.match(/>Продлить</g) || []).length >= 2, 'рядом — кнопка продления (то же окно, что и ниже)')
+  const renewedAfter = renderToString(React.createElement(ClientCard, { ...base, missingCols: [],
+    c: { ...c, paid_claim_at: paidAt, renewals: [{ created_at: new Date().toISOString(), days: 30 }] } }))
+  assert.ok(!renewedAfter.includes('проверьте Kaspi'), 'продлили после нажатия — пометки нет')
+  const noColumn = renderToString(React.createElement(ClientCard, { ...base, missingCols: ['paid_claim_at'], c }))
+  assert.ok(!noColumn.includes('проверьте Kaspi'), 'колонки нет — карточка рисуется без пометки')
   console.log('карточка клиента: OK')
 }
 

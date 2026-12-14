@@ -2,7 +2,7 @@
 // на одной странице. Раньше владелец видел строку таблицы и кнопку «Продлить»,
 // а на вопрос «как у них дела» ответа не было нигде.
 import { useState } from 'react'
-import { api, useApi, fmtDate, daysLeft, daysAgo, money, agoText, agoFine, plural } from '../api'
+import { api, useApi, fmtDate, daysLeft, daysAgo, money, agoText, agoFine, plural, paidClaim, hhmm } from '../api'
 import { Tile, Chart, Tag, Modal, toast, confirmDialog, calendar, CopyBtn } from '../ui'
 
 export default function ClientCard({ c, kaspiPhone, cities, onBack, onChanged, onIssueFor, missingCols, points = [], licenses = [] }) {
@@ -91,6 +91,7 @@ export default function ClientCard({ c, kaspiPhone, cities, onBack, onChanged, o
   }
 
   const left = daysLeft(c.expires_at)
+  const paidAt = trial ? null : paidClaim(c)
   const grow = c.prevRevenue7 > 0 ? Math.round((c.revenue7 - c.prevRevenue7) / c.prevRevenue7 * 100) : null
 
   return (
@@ -149,6 +150,23 @@ export default function ClientCard({ c, kaspiPhone, cities, onBack, onChanged, o
           </div>
         )
       })()}
+
+      {/* Клиент перевёл деньги и нажал на кассе «Я оплатил» — касса стоит и
+          ждёт. Продлить — то же окно, что у кнопки ниже: своей логики
+          продления здесь нет. */}
+      {paidAt && (
+        <div className="card" style={{ borderColor: 'var(--warn)', marginBottom: 16 }}>
+          <div className="row">
+            <div>
+              <b>{`Оплатил(а) в ${hhmm(paidAt)} — проверьте Kaspi`}</b>
+              <div className="muted2" style={{ marginTop: 4 }}>
+                {daysAgo(paidAt) > 0 ? `${fmtDate(paidAt)} · ` : ''}клиент нажал на кассе «Я оплатил». Касса откроется сама: в первые 10 минут после нажатия — за полминуты, позже — до 15 минут.
+              </div>
+            </div>
+            <button className="btn pri spacer" onClick={() => setRenew(true)}>Продлить</button>
+          </div>
+        </div>
+      )}
 
       {c.kind !== 'trial' && c.id && <LogRequest c={c} onDone={onChanged} missingCols={missingCols} />}
       {c.kind !== 'trial' && c.id && <CmdPanel c={c} onDone={onChanged} missingCols={missingCols} />}

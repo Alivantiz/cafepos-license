@@ -44,6 +44,14 @@ const patchRes = await fetch(`${url}/rest/v1/licenses?id=eq.${encodeURIComponent
   body: JSON.stringify({ expires_at: newExpires, revoked: false }),
 })
 if (!patchRes.ok) { console.error(`Не удалось продлить лицензию: ${patchRes.status} ${await patchRes.text()}`); process.exit(1) }
+// Пометку «клиент нажал Я оплатил» снимаем, как и панель при продлении.
+// Отдельным запросом: колонки может не быть (SQL не выполнен), а продление
+// от этого пострадать не должно.
+await fetch(`${url}/rest/v1/licenses?id=eq.${encodeURIComponent(id)}`, {
+  method: 'PATCH',
+  headers: { ...headers, Prefer: 'return=minimal' },
+  body: JSON.stringify({ paid_claim_at: null }),
+}).catch(() => {})
 
 const message = [
   `Здравствуйте! Подходит срок продления iMag Касса (${customer}).`,

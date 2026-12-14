@@ -754,6 +754,18 @@ export async function pushAll(env, db, payload) {
   return { subs: subs.length, sent, dead: dead.length }
 }
 
+// Продление снимает пометку «клиент нажал Я оплатил» (paid_claim_at): деньги
+// сверены, срок сдвинут — в карточке и сводке ей больше не место. Колонка
+// добавлена позже остальных: пока SQL не выполнен, PATCH с ней падает целиком,
+// и продление — деньги клиента — не должно пропасть из-за пометки. Тогда
+// повторяем без неё.
+async function patchRenewed(db, filter, patch) {
+  const send = (p) => sbFetch(`${db.url}/rest/v1/licenses?${filter}`, {
+    method: 'PATCH', headers: { ...db.headers, Prefer: 'return=minimal' }, body: JSON.stringify(p) })
+  const r = await send({ ...patch, paid_claim_at: null })
+  return r.ok ? r : send(patch)
+}
+
 // О чём вообще стоит будить телефон. Всё остальное (каталог, накладные,
 // названия) — работа в очереди, она подождёт до утра.
 export const EXPIRE_SOON_DAYS = 3
@@ -771,6 +783,18 @@ export function pushEvents({ licenses = [], requests = [] }, now = Date.now()) {
         title: 'Касса не работает',
         body: `${l.customer || l.machine_id || l.id}: ${why}`,
         tag: 'sos',
+        url: '/#/clients/' + encodeURIComponent(l.id),
+      })
+    }
+    // Клиент нажал на кассе «Я оплатил» (функция pay-claim). Ключ включает
+    // время нажатия: повтор через полчаса — новое напоминание, а повторный
+    // вызов проверки с той же отметкой push_state второй раз не пропустит.
+    if (l.paid_claim_at && now - new Date(l.paid_claim_at).getTime() < day) {
+      out.push({
+        key: `paid:${l.id}:${l.paid_claim_at}`,
+        title: 'Клиент оплатил',
+        body: `${l.customer || l.machine_id || l.id}: нажал «Я оплатил» — проверьте Kaspi и продлите`,
+        tag: 'paid',
         url: '/#/clients/' + encodeURIComponent(l.id),
       })
     }
@@ -849,16 +873,19 @@ export default {
         const soon = new Date(Date.now() + EXPIRE_SOON_DAYS * day).toISOString()
         const LIC = 'id,customer,machine_id,expires_at,revoked,hidden'
         const get = async (q) => { const r = await sbFetch(`${db.url}/rest/v1/${q}`, { headers: db.headers }); return r.ok ? r.json() : [] }
-        const [expiring, sos, reqs] = await Promise.all([
+        const [expiring, sos, reqs, paid] = await Promise.all([
           get(`licenses?select=${LIC}&revoked=is.false&expires_at=lte.${soon}&limit=200`),
           // Колонок SOS может ещё не быть — тогда просто пусто, а не 502.
           get(`licenses?select=${LIC},last_sos,last_sos_at&last_sos_at=gte.${since}&limit=200`),
           get('activation_requests?select=machine_id,shop,city_raw&status=eq.pending&limit=100'),
+          // «Я оплатил» с кассы; колонки может ещё не быть — так же пусто.
+          // Эту проверку функция pay-claim дёргает сразу после нажатия.
+          get(`licenses?select=${LIC},paid_claim_at&paid_claim_at=gte.${since}&limit=200`),
         ])
-        // Одна касса может попасть в оба списка — иначе pushEvents прошёл бы
-        // по ней дважды и выдал одинаковые ключи.
+        // Одна касса может попасть в несколько списков — иначе pushEvents
+        // прошёл бы по ней дважды и выдал одинаковые ключи.
         const byId = new Map()
-        for (const l of [...expiring, ...sos]) byId.set(l.id, { ...byId.get(l.id), ...l })
+        for (const l of [...expiring, ...sos, ...paid]) byId.set(l.id, { ...byId.get(l.id), ...l })
         const events = pushEvents({ licenses: [...byId.values()], requests: reqs })
         if (!events.length) return json({ ok: true, events: 0 })
 
@@ -980,7 +1007,9 @@ export default {
           // списка: если SQL ещё не выполнен, отступ выбросит только их
           'point_id', 'restore_until',
           // Лимит мобильных устройств точки (24.11.2026)
-          'phones']
+          'phones',
+          // «Я оплатил» с кассы (14.12.2026) — самая новая, поэтому последняя
+          'paid_claim_at']
         const licenses_ = (cols) => sbFetch(
           `${db.url}/rest/v1/licenses?select=${cols}&order=created_at.desc`, { headers: db.headers })
         let [licR, trialR, dailyR, stateR, renewR] = await Promise.all([
@@ -1108,11 +1137,7 @@ export default {
         const base = cur && cur > now ? cur : now
         const newExpires = new Date(base.getTime() + n * 86400000).toISOString()
 
-        const patch = await sbFetch(`${db.url}/rest/v1/licenses?id=eq.${encodeURIComponent(id)}`, {
-          method: 'PATCH',
-          headers: { ...db.headers, Prefer: 'return=minimal' },
-          body: JSON.stringify({ expires_at: newExpires, revoked: false })
-        })
+        const patch = await patchRenewed(db, `id=eq.${encodeURIComponent(id)}`, { expires_at: newExpires, revoked: false })
         if (!patch.ok) return json({ error: `Supabase: ${patch.status} ${await patch.text()}` }, 502)
 
         // История продлений: раньше от платежа не оставалось ничего, кроме
@@ -1206,9 +1231,7 @@ export default {
         const now = Date.now()
         const latest = Math.max(now, ...lics.map(l => l.expires_at ? new Date(l.expires_at).getTime() : 0))
         const newExpires = new Date(latest + n * 86400000).toISOString()
-        const patch = await sbFetch(`${db.url}/rest/v1/licenses?point_id=eq.${encodeURIComponent(point_id)}`, {
-          method: 'PATCH', headers: { ...db.headers, Prefer: 'return=minimal' },
-          body: JSON.stringify({ expires_at: newExpires, revoked: false }) })
+        const patch = await patchRenewed(db, `point_id=eq.${encodeURIComponent(point_id)}`, { expires_at: newExpires, revoked: false })
         if (!patch.ok) return json({ error: `Supabase: ${patch.status} ${await patch.text()}` }, 502)
         // История — у каждой кассы, а сумма один раз (на первой): иначе
         // «получено за 30 дней» в сводке посчитало бы оплату точки дважды
@@ -1612,6 +1635,7 @@ export default {
           { name: 'claim',              base: db.url,  what: 'касса забирает одобренную заявку' },
           { name: 'request-activation', base: db.url,  what: 'касса присылает заявку на активацию' },
           { name: 'trial',              base: db.url,  what: 'телеметрия пробных установок' },
+          { name: 'pay-claim',          base: db.url,  what: 'касса: «Я оплатил» — пометка и push вендору' },
           { name: 'parse-invoice',      base: mon.url, what: 'распознавание накладной по фото' },
         ]
         const probe = async (f) => {
@@ -1631,6 +1655,7 @@ export default {
             if (d.table_activation_requests === 'no_table') bad.push('нет таблицы activation_requests')
             if (d.table_licenses === 'no_table') bad.push('нет таблицы licenses')
             if (d.signing_key === 'missing') bad.push('не задан LICENSE_PRIVATE_KEY')
+            if (d.paid_claim_column === 'missing') bad.push('нет колонки paid_claim_at — выполните schema.sql')
             return { name: f.name, what: f.what, version: d.version, ok: bad.length === 0, verdict: bad.join(' · ') || 'работает' }
           } catch {
             return { name: f.name, what: f.what, ok: false, verdict: 'не отвечает' }
