@@ -1247,6 +1247,27 @@ export default {
         return json({ ok: true, expires_at: newExpires, count: lics.length, customers: lics.map(l => l.customer) })
       }
 
+      // --- Код сброса PIN администратора -------------------------------------
+      // Касса больше не сбрасывает PIN по id лицензии (он не секрет). Код —
+      // подпись ключом лицензий, а ключ есть только у функции pin-reset; она
+      // пускает того, кто читает licenses своим ключом, то есть сервис-роль.
+      if (pathname === '/api/pinResetCode') {
+        const { license_id } = await request.json()
+        if (!license_id) return json({ error: 'Нужен id лицензии' }, 400)
+        let r
+        try {
+          r = await sbFetch(`${db.url}/functions/v1/pin-reset`, {
+            method: 'POST', headers: db.headers, body: JSON.stringify({ license_id }) })
+        } catch { return json({ error: 'Функция pin-reset не ответила' }, 504) }
+        const d = await r.json().catch(() => null)
+        if (r.status === 404 && !d) return json({ error: 'Функция pin-reset не выложена' }, 502)
+        if (!d?.ok) {
+          const why = { not_activated: 'Лицензия ещё не привязана к компьютеру', not_found: 'Лицензия не найдена', denied: 'Функция не приняла ключ панели' }[d?.reason]
+          return json({ error: why ?? `pin-reset: ${d?.reason ?? r.status}` }, 502)
+        }
+        return json({ code: d.code, machine: d.machine, expires_at: d.expires_at })
+      }
+
       // --- Ключ восстановления облачной копии ---------------------------------
       // Касса сдаёт ключ сама (функция venue-key). Здесь — разрешить кассе
       // забрать его после переустановки и посмотреть глазами. Каждое действие

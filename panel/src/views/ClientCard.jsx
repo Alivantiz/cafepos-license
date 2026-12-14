@@ -312,6 +312,7 @@ export default function ClientCard({ c, kaspiPhone, cities, onBack, onChanged, o
             open={sos || !!logPending || !!cmdPending}>
             <LogRequest c={c} onDone={onChanged} missingCols={missingCols} />
             <CmdPanel c={c} onDone={onChanged} missingCols={missingCols} />
+            <PinResetCode c={c} />
           </Fold>
         )}
 
@@ -837,6 +838,33 @@ function PointRenewModal({ point, members, kaspiPhone, onClose, onDone }) {
       </button>}
       <button className="bigbtn sec" onClick={onClose}>{doneTo ? 'Готово' : 'Отмена'}</button>
     </Modal>
+  )
+}
+
+// Код сброса PIN администратора. Клиент забыл PIN админа — на кассе «Забыли
+// PIN администратора?» показывает код компьютера, здесь — одноразовый код
+// для него (живёт 2 часа). Касса примет его только на своём компьютере.
+function PinResetCode({ c }) {
+  const [busy, setBusy] = useState(false)
+  const [got, setGot] = useState(null)
+  const issue = async () => {
+    setBusy(true)
+    try { setGot(await api('pinResetCode', { license_id: c.id })) }
+    catch (e) { toast.err(e.message) } finally { setBusy(false) }
+  }
+  return (
+    <div className="row" style={{ marginTop: 10 }}>
+      <button className="btn ghost" disabled={busy || !c.machine_id} onClick={issue}>Код сброса PIN</button>
+      {got && (
+        <Modal title="Код сброса PIN" onClose={() => setGot(null)}>
+          <div className="muted2">Для компьютера {got.machine} · действует до {new Date(got.expires_at).toLocaleString('ru-RU')} · один раз.
+            Отправьте клиенту: на кассе «Забыли PIN администратора?» → вставить код → новый PIN.</div>
+          <div style={{ fontFamily: 'ui-monospace, monospace', fontSize: 12, wordBreak: 'break-all', margin: '10px 0' }}>
+            {got.code} <CopyBtn text={got.code} title="Скопировать код" />
+          </div>
+        </Modal>
+      )}
+    </div>
   )
 }
 
