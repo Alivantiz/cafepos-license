@@ -841,12 +841,12 @@ export function pushEvents({ licenses = [], requests = [] }, now = Date.now()) {
     if (!l.revoked && !l.hidden && l.expires_at) {
       const left = Math.ceil((new Date(l.expires_at).getTime() - now) / day)
       // Только пока срок не прошёл: после — «Лицензия истекла» (SOS выше),
-      // а не «сегодня последний день» вдобавок к нему
+      // а не «осталось меньше суток» вдобавок к нему
       if (new Date(l.expires_at).getTime() > now && left <= EXPIRE_SOON_DAYS) {
         out.push({
           key: `exp:${l.id}:${l.expires_at}`,
           title: 'Заканчивается подписка',
-          body: `${l.customer || l.id}: ${left <= 0 ? 'сегодня последний день' : 'осталось ' + left + ' дн'}`,
+          body: `${l.customer || l.id}: ${left <= 1 ? 'осталось меньше суток' : 'осталось ' + left + ' дн'}`,
           tag: 'expire',
           url: '/#/clients/' + encodeURIComponent(l.id),
         })
