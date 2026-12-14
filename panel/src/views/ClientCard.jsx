@@ -126,6 +126,9 @@ export default function ClientCard({ c, kaspiPhone, cities, onBack, onChanged, o
   const renewals = c.renewals || []
   const paidTotal = renewals.reduce((s, r) => s + (r.amount || 0), 0)
   const point = points.find(p => p.id === c.point_id) || null
+  // Касса в точке с другими кассами: «Продлить» продлевает всю точку — платят
+  // обычно за все кассы сразу, а по одной легко забыть вторую
+  const pointMembers = point ? licenses.filter(l => l.point_id === point.id) : []
   const logPending = c.log_requested_at && (!c.last_log_at || new Date(c.last_log_at) < new Date(c.log_requested_at))
   const cmdPending = c.cmd_requested_at && (!c.cmd_done_at || new Date(c.cmd_done_at) < new Date(c.cmd_requested_at))
 
@@ -317,8 +320,12 @@ export default function ClientCard({ c, kaspiPhone, cities, onBack, onChanged, o
       </div>
 
       {menu && <ActionMenu title={name} items={menuItems} onClose={() => setMenu(false)} />}
-      {renew && <RenewSheet c={c} kaspiPhone={kaspiPhone}
-        onClose={() => setRenew(false)} onDone={onChanged} />}
+      {renew && (pointMembers.length > 1 && renew !== 'one'
+        ? <PointRenewModal point={point} members={pointMembers} kaspiPhone={kaspiPhone}
+            onlyThis={name} onOnlyThis={() => setRenew('one')}
+            onClose={() => setRenew(false)} onDone={onChanged} />
+        : <RenewSheet c={c} kaspiPhone={kaspiPhone}
+            onClose={() => setRenew(false)} onDone={onChanged} />)}
       {edit && <EditModal c={c} cities={cities} onClose={() => setEdit(false)}
         onDone={() => { setEdit(false); onChanged() }} />}
     </>
@@ -731,7 +738,7 @@ function PointBlock({ c, points, licenses, kaspiPhone, onChanged }) {
   )
 }
 
-function PointRenewModal({ point, members, kaspiPhone, onClose, onDone }) {
+export function PointRenewModal({ point, members, kaspiPhone, onlyThis, onOnlyThis, onClose, onDone }) {
   const [days, setDays] = useState(30)
   // Сумма — цены всех касс точки: в 9 случаях из 10 платят ровно её
   const sum = members.reduce((a, m) => a + (Number(m.price) || 0), 0)
@@ -783,6 +790,7 @@ function PointRenewModal({ point, members, kaspiPhone, onClose, onDone }) {
         {busy ? 'Секунду…' : 'Деньги пришли — продлить точку'}
         {!busy && n > 0 && <small>до {fmtDate(new Date(latest + n * 86400000))}{amount !== '' ? ' · ' + money(amount) : ''}</small>}
       </button>}
+      {!doneTo && onOnlyThis && <button className="btn ghost" onClick={onOnlyThis}>Продлить только «{onlyThis}»</button>}
       <button className="bigbtn sec" onClick={onClose}>{doneTo ? 'Готово' : 'Отмена'}</button>
     </Modal>
   )

@@ -8,7 +8,7 @@
 import { useState } from 'react'
 import { daysLeft, daysAgo, money, fmtDate, isLive, plural, paidClaim, agoFine, useApi, isPaySos, sosText } from '../api'
 import { Chart, Icon, calendar } from '../ui'
-import { RenewSheet, sosActive } from './ClientCard'
+import { RenewSheet, PointRenewModal, sosActive } from './ClientCard'
 import { ApproveModal, isWaiting, whenText } from './Requests'
 import { BIZ } from './Trials'
 import Payments from './Payments'
@@ -25,6 +25,7 @@ export default function Summary({ data, onOpen, onFilter, onChanged }) {
   const live = licenses.filter(isLive)
   const req = useApi('requests/list')
   const [renew, setRenew] = useState(null)
+  const [renewOne, setRenewOne] = useState(false)
   const [approve, setApprove] = useState(null)
   const [payments, setPayments] = useState(false)
 
@@ -193,8 +194,17 @@ export default function Summary({ data, onOpen, onFilter, onChanged }) {
       </section>
 
       {payments && <Payments licenses={licenses} onOpen={onOpen} onClose={() => setPayments(false)} />}
-      {renew && <RenewSheet c={renew} kaspiPhone={data.kaspiPhone}
-        onClose={() => setRenew(null)} onDone={() => onChanged?.()} />}
+      {renew && (() => {
+        // Касса в точке с другими — продление всей точки, как в карточке
+        const point = (data.points || []).find(p => p.id === renew.point_id) || null
+        const members = point ? (data.licenses || []).filter(l => l.point_id === point.id) : []
+        const close = () => { setRenew(null); setRenewOne(false) }
+        return members.length > 1 && !renewOne
+          ? <PointRenewModal point={point} members={members} kaspiPhone={data.kaspiPhone}
+              onlyThis={renew.customer} onOnlyThis={() => setRenewOne(true)}
+              onClose={close} onDone={() => onChanged?.()} />
+          : <RenewSheet c={renew} kaspiPhone={data.kaspiPhone} onClose={close} onDone={() => onChanged?.()} />
+      })()}
       {approve && <ApproveModal r={approve} onClose={() => setApprove(null)}
         onDone={() => { setApprove(null); req.reload(); onChanged?.() }} />}
     </div>
