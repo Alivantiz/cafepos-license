@@ -1782,6 +1782,36 @@ async function testPayInfoRoute() {
 // Сводка: сверху «Требует действия» — только когда в нём что-то есть
 // (оплатили, заявки, касса не работает); дел нет — тонкая строка. Звонков и
 // WhatsApp в сводке нет: сводка — про решения, звонят из карточки.
+// «Платежи»: кто когда платит — группы по сроку, суммы, просрочка до 30 дней
+async function testPayments() {
+  const esbuild = await import('esbuild')
+  const out = path.join(__dirname, '.payments-test.mjs')
+  await esbuild.build({
+    entryPoints: [path.join(__dirname, 'src', 'views', 'Payments.jsx')],
+    bundle: true, format: 'esm', jsx: 'automatic', outfile: out,
+    external: ['react', 'react/jsx-runtime', 'react-dom'], loader: { '.css': 'empty' },
+  })
+  try {
+    const { paymentGroups } = await import(pathToFileURL(out).href + '?t=' + Date.now())
+    const now = Date.parse('2026-12-14T10:00:00Z'), day = 86400000
+    const at = (d) => new Date(now + d * day).toISOString()
+    const g = paymentGroups([
+      { id: 'a', customer: 'Береке', price: 8000, expires_at: at(3) },
+      { id: 'b', customer: 'Айгерим', price: 8000, expires_at: at(5) },
+      { id: 'c', customer: 'Самал', price: 10000, expires_at: at(10) },
+      { id: 'd', customer: 'Жар', price: 8000, expires_at: at(-3) },
+      { id: 'e', customer: 'Давно ушёл', price: 8000, expires_at: at(-60) },
+      { id: 'f', customer: 'Отозвана', price: 8000, expires_at: at(2), revoked: true },
+      { id: 'g', customer: 'Бессрочная', price: 8000, expires_at: null },
+      { id: 'h', customer: 'Через два месяца', price: 8000, expires_at: at(60) },
+    ], now)
+    assert.deepStrictEqual(g.map(x => x.id), ['overdue', 'week', 'next'], 'группы по сроку, пустые не показываем')
+    assert.deepStrictEqual(g[1].items.map(c => c.id), ['a', 'b'], 'внутри — по дате')
+    assert.strictEqual(g[1].sum, 16000, 'сумма группы')
+    assert.deepStrictEqual(g[0].items.map(c => c.id), ['d'], 'просрочка — только последние 30 дней')
+  } finally { fs.rmSync(out, { force: true }) }
+}
+
 async function testSummaryReasons() {
   const esbuild = await import('esbuild')
   const out = path.join(__dirname, '.summary-test.mjs')
@@ -2292,6 +2322,7 @@ try {
   testUsageWindows()
   await testViewsRender()
   await testSummaryReasons()
+  await testPayments()
   await testClientCardRender()
   await testAliasSearch()
   await testNameMatch()

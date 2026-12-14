@@ -11,6 +11,7 @@ import { Chart, Icon, calendar } from '../ui'
 import { RenewSheet, sosActive } from './ClientCard'
 import { ApproveModal, isWaiting, whenText } from './Requests'
 import { BIZ } from './Trials'
+import Payments from './Payments'
 
 /** Сколько «оплатили» ждут продления — это и есть счётчик на вкладке «Сводка». */
 export const paidCount = (licenses) => (licenses || []).filter(c => !c.hidden && paidClaim(c)).length
@@ -25,6 +26,7 @@ export default function Summary({ data, onOpen, onFilter, onChanged }) {
   const req = useApi('requests/list')
   const [renew, setRenew] = useState(null)
   const [approve, setApprove] = useState(null)
+  const [payments, setPayments] = useState(false)
 
   // Молчащие: не «давно не выходил на связь», а «давно не продавал». Касса
   // может исправно звонить за лицензией и при этом не пробить ни чека.
@@ -143,8 +145,9 @@ export default function Summary({ data, onOpen, onFilter, onChanged }) {
               <div className="n">{money(income30, true)}</div>
               <div className="h">по записанным продлениям</div>
             </div>
-            <div>
-              <div className="l">Ожидается за 30 дней</div>
+            <div role="button" tabIndex={0} style={{ cursor: 'pointer' }} onClick={() => setPayments(true)}
+              onKeyDown={e => { if (e.key === 'Enter') setPayments(true) }} aria-label="Платежи по датам">
+              <div className="l">Ожидается за 30 дней ›</div>
               <div className="n">{money(expected30, true)}</div>
               <div className="h">{noPrice ? `у ${noPrice} из ${soon.length} не указана цена`
                 : `${soon.length} ${plural(soon.length, ['продление', 'продления', 'продлений'])}`}</div>
@@ -189,6 +192,7 @@ export default function Summary({ data, onOpen, onFilter, onChanged }) {
         </div>
       </section>
 
+      {payments && <Payments licenses={licenses} onOpen={onOpen} onClose={() => setPayments(false)} />}
       {renew && <RenewSheet c={renew} kaspiPhone={data.kaspiPhone}
         onClose={() => setRenew(null)} onDone={() => onChanged?.()} />}
       {approve && <ApproveModal r={approve} onClose={() => setApprove(null)}
