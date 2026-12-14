@@ -57,8 +57,11 @@ export default function Trials({ data, onOpen }) {
                 <td>
                   {/* Код компьютера целиком читать незачем — хвоста хватает,
                       чтобы отличать установки; полный нужен при одобрении. */}
-                  <div className="name">…{String(r.machine_id || '').slice(-6)}</div>
+                  {/* Название магазина — из заявки на активацию, если её подавали:
+                      по хвосту кода не вспомнить, с кем говорил. */}
+                  <div className="name">{r.shop || '…' + String(r.machine_id || '').slice(-6)}</div>
                   <div className="muted2">
+                    {r.shop ? `…${String(r.machine_id || '').slice(-6)} · ` : ''}
                     {BIZ[r.business_type] || r.business_type || 'тип не указан'}
                     {r.app_version ? ` · версия ${r.app_version}` : ''}
                   </div>

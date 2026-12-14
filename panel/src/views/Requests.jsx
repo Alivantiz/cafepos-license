@@ -94,12 +94,18 @@ function ApproveModal({ r, onClose, onDone }) {
   const [days, setDays] = useState(30)
   const [terminals, setTerminals] = useState(1)
   const [busy, setBusy] = useState(false)
+  // Бессрочная — флажком, как при выпуске лицензии (App.jsx, IssueModal):
+  // «0 — бессрочно» в поле дней — та же ловушка, что закрыли там. Стёр число,
+  // чтобы вписать 90, отвлёкся — и касса бесплатно получила вечную лицензию.
+  // Воркеру уходит прежнее значение: days 0 → expires_at = null.
+  const [forever, setForever] = useState(false)
+  const daysOk = forever || Number(days) > 0
 
   const go = async () => {
     setBusy(true)
     try {
       const d = await api('requests/approve', {
-        machine_id: r.machine_id, customer, days: Number(days), terminals: Number(terminals),
+        machine_id: r.machine_id, customer, days: forever ? 0 : Number(days), terminals: Number(terminals),
       })
       toast.ok('Одобрено: ' + d.id)
       onDone()
@@ -111,16 +117,22 @@ function ApproveModal({ r, onClose, onDone }) {
       <label>Клиент — как назвать в списке
         <input value={customer} onChange={e => setCustomer(e.target.value)} autoFocus /></label>
       <div className="row">
-        <label style={{ flex: 1 }}>Дней (0 — бессрочно)
-          <input type="number" min="0" value={days} onChange={e => setDays(e.target.value)} /></label>
+        <label style={{ flex: 1 }}>Дней
+          {forever
+            ? <input value="без срока" readOnly disabled />
+            : <input type="number" min="1" value={days} onChange={e => setDays(e.target.value)} />}</label>
         <label style={{ flex: 1 }}>Терминалов
           <input type="number" min="1" value={terminals} onChange={e => setTerminals(e.target.value)} /></label>
       </div>
+      <label className="row" style={{ alignItems: 'center', gap: 8 }}>
+        <input type="checkbox" checked={forever} onChange={e => setForever(e.target.checked)} style={{ width: 'auto' }} />
+        Бессрочная — без даты окончания
+      </label>
       <div className="muted2">Касса заберёт лицензию сама, вводить код клиенту не нужно.</div>
       <div className="row">
         <button className="btn ghost spacer" onClick={onClose}>Отмена</button>
-        <button className="btn pri" disabled={busy || !customer.trim()} onClick={go}>
-          {busy ? 'Секунду…' : 'Одобрить'}
+        <button className="btn pri" disabled={busy || !customer.trim() || !daysOk} onClick={go}>
+          {busy ? 'Секунду…' : forever ? 'Одобрить бессрочную' : 'Одобрить'}
         </button>
       </div>
     </Modal>

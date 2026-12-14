@@ -65,6 +65,17 @@ export const fmtDate = (s) => s ? new Date(s).toLocaleDateString('ru-RU') : '—
 export const daysLeft = (s) => s ? Math.ceil((new Date(s) - Date.now()) / 86400000) : null
 export const daysAgo = (s) => s ? Math.floor((Date.now() - new Date(s)) / 86400000) : null
 
+/** Слово под число: plural(n, ['раз', 'раза', 'раз']) — формы для 1, 2–4, 5.
+ *  Один помощник вместо тернарников по месту: те ломались на 11–14 и 21–24
+ *  («встречалось 40 раза», «21 касс»). */
+export function plural(n, [one, few, many]) {
+  const a = Math.abs(Number(n) || 0) % 100, b = a % 10
+  if (a > 10 && a < 20) return many
+  if (b === 1) return one
+  if (b >= 2 && b <= 4) return few
+  return many
+}
+
 // Живая лицензия. Общий предикат для сводки и списка: плитки сводки
 // кликабельные и ведут в «Клиенты» с фильтром — если считать по-разному,
 // плитка обещает одно число, а список показывает другое.

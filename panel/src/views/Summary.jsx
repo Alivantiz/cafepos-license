@@ -1,7 +1,7 @@
 // Главная — не список, а ответ на вопрос «что сегодня требует внимания».
 // Прежняя панель открывалась таблицей лицензий, отсортированной по дате
 // создания: чтобы понять, кому звонить, приходилось читать её глазами целиком.
-import { daysLeft, daysAgo, money, fmtDate, isLive } from '../api'
+import { daysLeft, daysAgo, money, fmtDate, isLive, plural } from '../api'
 import { Tile, Chart, Tag, calendar } from '../ui'
 
 export default function Summary({ data, onOpen, onFilter }) {
@@ -59,18 +59,18 @@ export default function Summary({ data, onOpen, onFilter }) {
     <>
       <div className="grid tiles" style={{ marginBottom: 16 }}>
         <Tile label="Платящих" value={live.length} onClick={() => onFilter("live")}
-          hint={licenses.length > live.length ? `${licenses.length - live.length} неактивных` : 'все лицензии живы'} />
+          hint={licenses.length > live.length ? `${licenses.length - live.length} ${plural(licenses.length - live.length, ['неактивный', 'неактивных', 'неактивных'])}` : 'все лицензии живы'} />
         <Tile label="На пробе" value={trials.length} onClick={() => onFilter("trial")}
-          hint={hotTrials.length ? `${hotTrials.length} уже торгуют` : 'торгующих нет'} />
+          hint={hotTrials.length ? `${hotTrials.length} уже ${plural(hotTrials.length, ['торгует', 'торгуют', 'торгуют'])}` : 'торгующих нет'} />
         <Tile label="Истекает за 14 дней" value={expiring.length} onClick={() => onFilter("expiring")}
           tone={expiring.length ? 'warn' : undefined}
-          hint={expired.length ? `${expired.length} уже истекли` : lost ? `${lost} потеряны давно` : 'просроченных нет'} />
+          hint={expired.length ? `${expired.length} уже ${plural(expired.length, ['истекла', 'истекли', 'истекли'])}` : lost ? `${lost} ${plural(lost, ['потеряна', 'потеряны', 'потеряны'])} давно` : 'просроченных нет'} />
         <Tile label="Молчат 3+ дня" value={silent.length} onClick={() => onFilter("silent")}
           tone={silent.length ? 'bad' : undefined} hint="нет продаж" />
         <Tile label="Получено за 30 дней" value={money(income30, true)}
           hint="по записанным продлениям" />
         <Tile label="Ожидается за 30 дней" value={money(expected30, true)}
-          hint={noPrice ? `у ${noPrice} из ${soon.length} не указана цена` : `${soon.length} продлений`} />
+          hint={noPrice ? `у ${noPrice} из ${soon.length} не указана цена` : `${soon.length} ${plural(soon.length, ['продление', 'продления', 'продлений'])}`} />
       </div>
 
       <div className="card" style={{ marginBottom: 16 }}>
@@ -97,7 +97,7 @@ export default function Summary({ data, onOpen, onFilter }) {
           c, tone: 'bad',
           why: c.last_sale_at ? `нет продаж ${daysAgo(c.last_sale_at)} дн` : 'ни одной продажи',
         })),
-        ...hotTrials.map(c => ({ c, why: `на пробе, ${c.receipts7} чеков за неделю`, tone: 'ok' })),
+        ...hotTrials.map(c => ({ c, why: `на пробе, ${c.receipts7} ${plural(c.receipts7, ['чек', 'чека', 'чеков'])} за неделю`, tone: 'ok' })),
       ]} onOpen={onOpen} />
     </>
   )
@@ -176,7 +176,9 @@ function Attention({ title, items, onOpen, today }) {
       {list.map(({ c, whys, tone }) => (
         <div key={c.subject} className="row" style={{ padding: '9px 0', borderTop: '1px solid var(--line)' }}>
           <button className="btn ghost sm" onClick={() => onOpen(c)} style={{ fontWeight: 550 }}>
-            {c.customer || c.machine_id || c.subject}
+            {/* У пробной имени клиента нет — берём название из заявки на
+                активацию: по коду TRIAL-… не понять, кому звонить. */}
+            {c.customer || c.shop || c.machine_id || c.subject}
           </button>
           {/* Блок отвечает на «кому звонить» — значит номер должен быть здесь,
               а не в двух действиях отсюда. */}

@@ -1,7 +1,7 @@
 // Общий справочник штрихкодов: очередь на модерацию (карточки, присланные
 // кассами) и сам каталог с поиском, страницами и массовой сменой категории.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { api } from '../api'
+import { api, plural } from '../api'
 import { Modal, toast, confirmDialog, Suggest } from '../ui'
 
 const PER_PAGE = 200
@@ -150,6 +150,19 @@ export default function Catalog({ onCounts, onReload }) {
       setRows(d.rows || []); setTotal(d.total ?? null)
     } catch (e) { if (my === seq.current) toast.err(e.message) }
   }, [q, page, internalOnly, since, sort, review, revCat])
+
+  // Сколько карточек открытой категории перепроверки уже прошло перед глазами
+  // (на любых её страницах). «Всё верно — вся категория» снимает пометку
+  // разом со всех — подтверждение должно говорить, сколько из них не видели.
+  const [revSeen, setRevSeen] = useState(() => new Set())
+  useEffect(() => { setRevSeen(new Set()) }, [review, revCat])
+  useEffect(() => {
+    if (!review || revCat === null || !rows) return
+    // Только строки этой категории: после переключения чипа на экране ещё
+    // секунду стоит прежний список.
+    const mine = rows.filter(r => (r.category || '') === revCat)
+    if (mine.length) setRevSeen(s => { const n = new Set(s); mine.forEach(r => n.add(r.barcode)); return n })
+  }, [rows, review, revCat])
 
   useEffect(() => { loadPending() }, [loadPending])
   // Список категорий перечитываем и после сохранения карточки: заведённая
@@ -326,9 +339,13 @@ export default function Catalog({ onCounts, onReload }) {
   const reviewOkCategory = async () => {
     const c = (revCats || []).find(x => x.category === revCat)
     const label = revCat || 'без категории'
+    const cnt = c?.cnt
+    const unseen = cnt ? Math.max(0, cnt - revSeen.size) : 0
     if (!await confirmDialog({
       title: 'Вся категория проверена?',
-      message: `«${label}»: снять пометку «${review === 'any' ? 'на проверке' : review}» у ${c?.cnt ?? 'всех'} карточек. Карточки остаются на кассах как есть.`,
+      message: `«${label}»: снять пометку «${review === 'any' ? 'на проверке' : review}» у ${cnt ? `${cnt} ${plural(cnt, ['карточки', 'карточек', 'карточек'])}` : 'всех карточек'}.`
+        + (cnt ? ` Просмотрено ${Math.min(revSeen.size, cnt)} из ${cnt}` + (unseen ? ` — ${unseen} вы не видели.` : '.') : '')
+        + ' Карточки остаются на кассах как есть.',
       confirmText: 'Всё верно',
     })) return
     try {
@@ -353,6 +370,7 @@ export default function Catalog({ onCounts, onReload }) {
   })
 
   const pages = Math.max(1, Math.ceil((total || 0) / PER_PAGE))
+  const revCnt = (revCats || []).find(x => x.category === revCat)?.cnt ?? 0
 
   return (
     <>
@@ -362,7 +380,7 @@ export default function Catalog({ onCounts, onReload }) {
         <div className="card" style={{ marginBottom: 16, borderColor: 'var(--warn, #d97706)' }}>
           <div style={{ fontWeight: 600 }}>Перепроверка каталога</div>
           <div className="muted2" style={{ marginTop: 4 }}>
-            На проверке {reviewCounts.any} карточек — они работают на кассах, пометка только для вас.
+            На проверке {reviewCounts.any} {plural(reviewCounts.any, ['карточка', 'карточки', 'карточек'])} — они работают на кассах, пометка только для вас.
             {reviewCounts.hidden > 0 && <> Ещё {reviewCounts.hidden} скрыты с касс (внутренние коды «2…»).</>}
           </div>
           <div className="row" style={{ marginTop: 10, gap: 8, flexWrap: 'wrap' }}>
@@ -454,7 +472,7 @@ export default function Catalog({ onCounts, onReload }) {
           : !pending.length ? <div className="empty">Очередь пуста</div> : (
           <div className="card" style={{ padding: '14px 4px 4px' }}>
             {sel.size > 0 && (
-              <div className="row" style={{ padding: '0 12px 10px' }}>
+              <div className="row bulkbar">
                 <span className="muted2">Выбрано: {sel.size}</span>
                 <button className="btn pri sm spacer" onClick={() => bulk('approve')}>Одобрить выбранные</button>
                 <button className="btn sm" onClick={() => bulk('reject')}>Отклонить выбранные</button>
@@ -578,7 +596,7 @@ export default function Catalog({ onCounts, onReload }) {
           {/* «около»: число теперь оценочное. Точный подсчёт по справочнику в
               сотни тысяч строк — полный проход по таблице на каждую букву в
               поиске, из-за него запрос и повисал. */}
-          <span className="muted2">{total !== null ? `около ${total} записей, дубли по штрихкоду схлопнуты` : ''}</span>
+          <span className="muted2">{total !== null ? `около ${total} ${plural(total, ['записи', 'записей', 'записей'])}, дубли по штрихкоду схлопнуты` : ''}</span>
           <input placeholder="Поиск по названию или штрихкоду" value={q}
             onChange={e => { setQ(e.target.value); setPage(0) }} style={{ maxWidth: 280, marginLeft: 12 }} />
           <button className="btn spacer" onClick={() => setEdit({ row: null })}>Добавить штрихкод</button>
@@ -589,7 +607,7 @@ export default function Catalog({ onCounts, onReload }) {
           <div style={{ marginBottom: 12 }}>
             <div className="muted2" style={{ marginBottom: 6 }}>
               Разбирайте группами: откройте категорию, просмотрите список, и если всё верно —
-              одна кнопка на всю категорию.
+              одна кнопка под списком на всю категорию.
             </div>
             <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
               <button className={'btn sm' + (revCat === null ? ' pri' : '')}
@@ -601,13 +619,6 @@ export default function Catalog({ onCounts, onReload }) {
                 </button>
               ))}
             </div>
-            {revCat !== null && review !== 'hidden' && (
-              <div className="row" style={{ marginTop: 10 }}>
-                <button className="btn pri sm" onClick={reviewOkCategory}>
-                  ✓ Всё верно — вся «{revCat || 'без категории'}» ({(revCats.find(x => x.category === revCat) || {}).cnt ?? 0})
-                </button>
-              </div>
-            )}
           </div>
         )}
 
@@ -620,7 +631,7 @@ export default function Catalog({ onCounts, onReload }) {
         )}
 
         {listSel.size > 0 && (
-          <div className="row" style={{ marginBottom: 10, flexWrap: 'wrap' }}>
+          <div className="row bulkbar">
             <span className="muted2">Выбрано: {listSel.size}</span>
             {review === 'hidden' && <button className="btn pri sm" onClick={unhide}>Вернуть на кассы</button>}
             {review && review !== 'hidden' && <button className="btn pri sm" onClick={reviewOk}>✓ Всё верно</button>}
@@ -708,6 +719,17 @@ export default function Catalog({ onCounts, onReload }) {
               {page * PER_PAGE + 1}–{Math.min((page + 1) * PER_PAGE, total)} из {total} · стр {page + 1} / {pages}
             </span>
             <button className="btn sm" disabled={page >= pages - 1} onClick={() => setPage(p => p + 1)}>Вперёд →</button>
+          </div>
+        )}
+
+        {/* «Всё верно» на всю категорию — ПОД списком, а не над ним: над
+            списком кнопка звала одобрить сотни карточек, не взглянув ни на одну. */}
+        {review && review !== 'hidden' && revCat !== null && revCats && (
+          <div className="row" style={{ marginTop: 16 }}>
+            <button className="btn pri sm" onClick={reviewOkCategory}>
+              ✓ Всё верно — вся «{revCat || 'без категории'}» ({revCnt})
+            </button>
+            <span className="muted2">просмотрено {Math.min(revSeen.size, revCnt)} из {revCnt}</span>
           </div>
         )}
       </section>
@@ -866,7 +888,7 @@ function CategoriesModal({ onClose, onDone }) {
   // Числа может не быть: старая версия mon_categories счётчик не отдаёт. Тогда
   // говорим «все карточки», а не печатаем ноль — вопрос, который врёт цифрой,
   // хуже вопроса без цифры.
-  const howMany = (cnt) => (cnt > 0 ? `${cnt} карточек` : 'все карточки с этой категорией')
+  const howMany = (cnt) => (cnt > 0 ? `${cnt} ${plural(cnt, ['карточка', 'карточки', 'карточек'])}` : 'все карточки с этой категорией')
 
   // Перенос = переименование в имя другой категории: карточки просто сходятся
   // под ним. Отдельного «удалить категорию» нет и быть не может — товары надо

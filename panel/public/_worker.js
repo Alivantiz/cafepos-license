@@ -996,11 +996,20 @@ export default {
         // Точки и отметка «ключ восстановления сдан» — без самих ключей: их
         // панель достаёт по одному кнопкой «Показать ключ», с записью в журнал.
         // Таблиц может не быть (SQL не выполнен) — тогда просто пусто.
-        const [pointsR, keysR] = await Promise.all([
+        // Название магазина у пробной — из заявки на активацию: в самой таблице
+        // trials его нет, и в сводке пробная висела кодом TRIAL-…, хотя имя
+        // человек уже вписал. Не удалось прочитать — просто без названия.
+        const [pointsR, keysR, shopsR] = await Promise.all([
           sbFetch(`${db.url}/rest/v1/points?select=id,name,created_at&order=name.asc`, { headers: db.headers }),
           sbFetch(`${db.url}/rest/v1/venue_keys?select=license_id,updated_at&limit=5000`, { headers: db.headers }),
+          sbFetch(`${db.url}/rest/v1/activation_requests?select=machine_id,shop&shop=not.is.null&limit=5000`, { headers: db.headers }),
         ])
         const points = pointsR.ok ? await pointsR.json() : []
+        const shopOf = new Map()
+        for (const a of (shopsR.ok ? await shopsR.json() : [])) {
+          const name = String(a.shop || '').trim()
+          if (name) shopOf.set(String(a.machine_id || '').trim().toUpperCase(), name)
+        }
         const keyAt = new Map()
         for (const k of (keysR.ok ? await keysR.json() : [])) {
           if (!keyAt.has(k.license_id) || keyAt.get(k.license_id) < k.updated_at) keyAt.set(k.license_id, k.updated_at)
@@ -1078,7 +1087,7 @@ export default {
         // прятать нечем и не нужно: человек всё ещё на пробе.
         const trials = (await trialR.json())
           .filter(r => !licensedMachines.has(String(r.machine_id || '').trim()))
-          .map(r => decorate(r, r.machine_id, 'trial'))
+          .map(r => ({ ...decorate(r, r.machine_id, 'trial'), shop: shopOf.get(String(r.machine_id || '').trim().toUpperCase()) || null }))
         return json({ licenses, trials, points, missingCols, kaspiPhone: (env.OWNER_KASPI_PHONE || '').trim() })
       }
 

@@ -7,8 +7,15 @@
   --line: #262b33;
   --fg: #e8ecf2;
   --mut: #9aa4b2;
-  --mut2: #6b7480;
+  /* Был #6b7480: 3,7 : 1 на панели — ниже AA, а это самый частый текст
+     панели (подписи, даты, подсказки). */
+  --mut2: #868f9c;
   --accent: #4d9fff;
+  /* Заливки отдельно от цвета текста. Яркий --accent хорош для ссылок на тёмном,
+     но белая надпись на нём — 2,7 : 1: «Одобрить» и «Продлить» читались хуже
+     всего на экране. Эти дают 4,8 и 4,6 : 1 с белым. */
+  --accent-fill: #2f6fd8;
+  --bad-fill: #d23f4b;
   --ok: #3ecf8e;
   --warn: #e5a13a;
   --bad: #f0616d;
@@ -24,6 +31,8 @@
   --mut: #5b636e;
   --mut2: #6d7480;
   --accent: #1668d6;
+  --accent-fill: #1668d6;
+  --bad-fill: #c6303c;
   --ok: #12855a;
   --warn: #9a6208;
   --bad: #c6303c;
@@ -72,15 +81,17 @@ button { font: inherit; }
   background: transparent; color: var(--mut); text-align: left;
 }
 .nav:hover { background: var(--panel2); color: var(--fg); }
-.nav.active { background: var(--accent); color: #fff; }
+.nav.active { background: var(--accent-fill); color: #fff; }
 /* Красный — только для срочного (заявки ждут ответа, облако лежит). Каталог и
    накладные красным обесценивали цвет: тревожно выглядело всё сразу. */
 .nav .count {
   margin-left: auto; font-size: 11px; font-weight: 700; padding: 1px 7px;
   border-radius: 999px; background: var(--panel2); color: var(--mut);
 }
-.nav .count.urgent { background: var(--bad); color: #fff; }
-.nav.active .count { background: rgba(255,255,255,.25); }
+.nav .count.urgent { background: var(--bad-fill); color: #fff; }
+/* Полупрозрачный белый на синем давал 2 : 1 — число у открытого раздела
+   (как раз то, что сейчас разбираешь) читалось хуже всех остальных. */
+.nav.active .count { background: #fff; color: var(--accent-fill); }
 /* Единственный прокручиваемый блок приложения. overscroll-behavior — чтобы
    отскок в конце списка не тянул за собой всё остальное. */
 .main { flex: 1; min-width: 0; padding: 8px 28px 48px; overflow-y: auto; overscroll-behavior: contain; }
@@ -124,9 +135,9 @@ button.card { font: inherit; color: inherit; text-align: left; width: 100%; }
   padding: 7px 13px; border-radius: 9px; cursor: pointer;
 }
 .btn:hover { border-color: var(--mut2); }
-.btn.pri { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.pri { background: var(--accent-fill); border-color: var(--accent-fill); color: #fff; }
 .btn.ghost { background: transparent; }
-.btn.danger { background: var(--bad); border-color: var(--bad); color: #fff; }
+.btn.danger { background: var(--bad-fill); border-color: var(--bad-fill); color: #fff; }
 .btn.danger:hover { filter: brightness(1.08); }
 .btn.sm { padding: 4px 9px; font-size: 12.5px; }
 /* Кнопка-значок: квадратная, чтобы вставать в строку с кодом и не разрывать
@@ -137,8 +148,15 @@ button.card { font: inherit; color: inherit; text-align: left; width: 100%; }
 }
 .btn.icon:hover { color: var(--fg); }
 .btn:disabled { opacity: .45; cursor: default; }
+/* Выбранный пресет (срок, дата): не .pri — основная кнопка в окне одна, и
+   две синие рядом не говорят, какая из них «сделать». */
+.btn.on { border-color: var(--accent); color: var(--accent); }
 
+/* font: inherit — иначе браузер рисует поля своим шрифтом: input — Arial,
+   textarea — моноширинным, и заметка выглядела как кусок кода. Размер на
+   телефоне ниже всё равно перебит на 16px. */
 input, select, textarea {
+  font: inherit;
   background: var(--panel2); border: 1px solid var(--line); color: var(--fg);
   padding: 8px 11px; border-radius: 9px; width: 100%;
 }
@@ -165,6 +183,10 @@ input, select, textarea {
 }
 
 .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+/* Панель массовых действий. На большом экране стоит над списком; на телефоне
+   прижата к низу (см. блок «Телефон»). */
+.card > .bulkbar { padding: 0 12px 10px; }
+section > .bulkbar { margin-bottom: 10px; }
 .spacer { margin-left: auto; }
 
 .tag {
@@ -276,6 +298,23 @@ tbody tr:hover td { background: var(--panel2); }
     background: linear-gradient(to right, transparent, var(--panel));
     pointer-events: none;
   }
+  /* Тост — над панелью вкладок и во всю ширину. В углу он ложился поверх
+     вкладок, и «Отменить» в нём оказывалось под пальцем, тянувшимся к «Товарам». */
+  .toasts { left: 12px; right: 12px; bottom: calc(64px + env(safe-area-inset-bottom)); }
+  .toast { max-width: none; }
+  /* Панель «Выбрано: N» — у нижнего края, над вкладками. Наверху списка она
+     нужна ровно тогда, когда до неё тысячи пикселей: отметил карточки внизу —
+     мотай обратно. fixed, а не sticky: липкость внутри прокрутки iOS держит
+     плохо (см. .stickybar). 55px — высота .tabbar: иконка 23 + подпись 15 +
+     отступы 13 + рамка 1 (+ округление). */
+  .main .bulkbar {
+    position: fixed; left: 0; right: 0; bottom: 55px; z-index: 30;
+    margin: 0; padding: 10px 14px;
+    background: var(--panel); border-top: 1px solid var(--line);
+    box-shadow: 0 -6px 18px rgba(0,0,0,.18);
+  }
+  /* Чтобы панель не закрывала последние строки и листалку страниц. */
+  .main:has(.bulkbar) { padding-bottom: 140px; }
 }
 
 /* ── Карточки вместо таблицы на телефоне ──────────────────────────────
@@ -369,14 +408,17 @@ tr.seen td { opacity: .45; }
   .tab-ico { position: relative; display: flex; line-height: 0; }
   /* Счётчик у правого верхнего угла иконки, а не поверх неё: подпись под
      иконкой занята названием раздела, а на самой иконке цифра нечитаема. */
+  /* width/height: auto обязательны — общий .dot (точка в теге) задаёт 6×6, и
+     пилюля получалась нулевой высоты: цифра вываливалась под неё, а в светлой
+     теме белая срочная цифра ложилась на белую панель и пропадала. */
   .tab-ico .dot {
     position: absolute; top: -7px; left: 100%; margin-left: -9px;
     font-size: 10px; font-weight: 700; font-style: normal; line-height: 1;
-    min-width: 16px; text-align: center;
-    padding: 3px 4px; border-radius: 999px; background: var(--panel2); color: var(--fg);
+    width: auto; height: auto; min-width: 20px; text-align: center; white-space: nowrap;
+    padding: 3px 5px; border-radius: 999px; background: var(--panel2); color: var(--fg);
     border: 2px solid var(--panel);
   }
-  .tab-ico .dot.urgent { background: var(--bad); color: #fff; }
+  .tab-ico .dot.urgent { background: var(--bad-fill); color: #fff; }
   .tab-label {
     font-size: 10px; letter-spacing: -.01em;
     max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;

@@ -2,7 +2,7 @@
 // торгует ли заведение и сколько, было негде. Теперь в строке — живое:
 // выручка за неделю, средний чек, когда последняя продажа.
 import { useMemo, useState } from 'react'
-import { daysLeft, daysAgo, fmtDate, money, agoText, isLive, useApi } from '../api'
+import { daysLeft, daysAgo, fmtDate, money, agoText, isLive, useApi, plural } from '../api'
 import { Tag, Spark, calendar, Modal } from '../ui'
 import Cloud from './Cloud'
 import { groupByPoint, searchText } from '../points'
@@ -101,7 +101,7 @@ export default function Clients({ data, onOpen, onIssue, cities, initialFilter }
       return true
     })
     const val = (c) => {
-      if (sort.col === 'name') return (c.customer || c.machine_id || '').toLowerCase()
+      if (sort.col === 'name') return (c.customer || c.shop || c.machine_id || '').toLowerCase()
       if (sort.col === 'expires') return c.expires_at ? new Date(c.expires_at).getTime() : 8.64e15
       if (sort.col === 'sale') return c.last_sale_at ? new Date(c.last_sale_at).getTime() : 0
       return c[sort.col] || 0
@@ -173,7 +173,7 @@ function PointRows({ c, open, onToggle, onOpen }) {
   return (
     <>
       <Row c={c} onOpen={onToggle} sub={
-        <>{c.contact ? c.contact + ' · ' : ''}{open ? '▾' : '▸'} точка · {n} {n === 1 ? 'касса' : n < 5 ? 'кассы' : 'касс'}</>
+        <>{c.contact ? c.contact + ' · ' : ''}{open ? '▾' : '▸'} точка · {n} {plural(n, ['касса', 'кассы', 'касс'])}</>
       } />
       {open && c.members.map(m => <Row key={m.subject} c={m} onOpen={onOpen} nested />)}
     </>
@@ -187,7 +187,7 @@ function Row({ c, onOpen, sub, nested }) {
   return (
     <tr onClick={() => onOpen(c)}>
       <td style={nested ? { paddingLeft: 32 } : undefined}>
-        <div className="name" style={nested ? { fontWeight: 400 } : undefined}>{c.customer || c.machine_id || c.subject}</div>
+        <div className="name" style={nested ? { fontWeight: 400 } : undefined}>{c.customer || c.shop || c.machine_id || c.subject}</div>
         <div className="muted2">
           {/* Телефон прямо в строке: сводка зовёт позвонить — значит номер
               должен быть виден, не спрятан на два клика вглубь. */}

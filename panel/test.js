@@ -595,6 +595,8 @@ async function testTrialsMerge() {
       { machine_id: 'PC-ПРОБУЕТ', status: 'trial' },    // честный триал
       { machine_id: '', status: 'trial' },              // мусорная строка без ПК
     ]
+    // Название пробной берётся из заявки на активацию — в trials его нет.
+    if (url.includes('/rest/v1/activation_requests')) return [{ machine_id: 'PC-ПРОБУЕТ', shop: 'Гулдер' }]
     return []
   }
   const realFetch = globalThis.fetch
@@ -617,6 +619,8 @@ async function testTrialsMerge() {
   assert.ok(machines.includes('PC-ПРОБУЕТ'), 'настоящий триал остался')
   assert.ok(machines.includes(''), 'лицензия без machine_id не прячет чужие триалы')
   assert.strictEqual(data.licenses.length, 2, 'лицензии не тронуты')
+  assert.strictEqual(data.trials.find(t => t.machine_id === 'PC-ПРОБУЕТ').shop, 'Гулдер', 'у пробной — название из заявки')
+  assert.strictEqual(data.trials.find(t => t.machine_id === '').shop, null, 'без заявки — без названия')
   console.log('склейка пробных с лицензиями: OK')
 }
 

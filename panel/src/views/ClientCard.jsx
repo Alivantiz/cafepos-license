@@ -2,7 +2,7 @@
 // на одной странице. Раньше владелец видел строку таблицы и кнопку «Продлить»,
 // а на вопрос «как у них дела» ответа не было нигде.
 import { useState } from 'react'
-import { api, useApi, fmtDate, daysLeft, daysAgo, money, agoText, agoFine } from '../api'
+import { api, useApi, fmtDate, daysLeft, daysAgo, money, agoText, agoFine, plural } from '../api'
 import { Tile, Chart, Tag, Modal, toast, confirmDialog, calendar, CopyBtn } from '../ui'
 
 export default function ClientCard({ c, kaspiPhone, cities, onBack, onChanged, onIssueFor, missingCols, points = [], licenses = [] }) {
@@ -97,7 +97,7 @@ export default function ClientCard({ c, kaspiPhone, cities, onBack, onChanged, o
     <>
       <div className="row" style={{ marginBottom: 16 }}>
         <button className="btn ghost" onClick={leave}>← Назад</button>
-        <h1 style={{ marginLeft: 4 }}>{c.customer || c.machine_id || c.subject}</h1>
+        <h1 style={{ marginLeft: 4 }}>{c.customer || c.shop || c.machine_id || c.subject}</h1>
         {trial ? <Tag tone="warn">пробная установка</Tag>
           : c.revoked ? <Tag tone="bad">отозвана</Tag>
             : left !== null && left <= 0 ? <Tag tone="bad">истекла</Tag>
@@ -432,7 +432,7 @@ function LogRequest({ c, onDone, missingCols = [] }) {
           </div>
         )}
         <button className="btn sm" style={{ marginLeft: 'auto' }} disabled={busy || !!pending} onClick={ask}>
-          {pending ? 'Запрошен…' : 'Запросить лог'}
+          {pending ? 'Запрошен…' : 'Запросить журнал'}
         </button>
       </div>
       {/* Текст журнала грузим по требованию: в списке клиентов его нет, иначе
@@ -466,7 +466,8 @@ function SnoozeModal({ c, onClose, onDone }) {
       </div>
       <div className="row">
         {[3, 7, 30].map(d => (
-          <button key={d} className="btn sm" onClick={() => setDate(plus(d))}>
+          <button key={d} className={'btn sm' + (date === plus(d) ? ' on' : '')} aria-pressed={date === plus(d)}
+            onClick={() => setDate(plus(d))}>
             {d === 30 ? 'месяц' : d + ' дн'}
           </button>
         ))}
@@ -565,10 +566,14 @@ function RenewModal({ c, kaspiPhone, onClose, onDone }) {
   return (
     <Modal title="Продлить подписку" onClose={onClose} keepOpen>
       <div className="muted2">{c.customer}</div>
-      <div className="row">
-        <input type="number" min="1" value={days} onChange={e => setDays(e.target.value)} style={{ maxWidth: 110 }} />
+      {/* Подпись у поля и выбранный пресет подсвечен: голое «30» рядом с
+          кнопками «30 дн / 90 дн / 1 год» не говорило, что это и что выбрано. */}
+      <div className="row" style={{ alignItems: 'flex-end' }}>
+        <label style={{ maxWidth: 110 }}>Дней
+          <input type="number" min="1" value={days} onChange={e => setDays(e.target.value)} /></label>
         {[30, 90, 365].map(d => (
-          <button key={d} className="btn sm" onClick={() => setDays(d)}>{d === 365 ? '1 год' : d + ' дн'}</button>
+          <button key={d} className={'btn sm' + (n === d ? ' on' : '')} aria-pressed={n === d}
+            onClick={() => setDays(d)}>{d === 365 ? '1 год' : d + ' дн'}</button>
         ))}
       </div>
       {/* Сумма нужна для истории платежей: без неё продление запишется, но на
@@ -701,7 +706,7 @@ function PointRenewModal({ point, members, kaspiPhone, onClose, onDone }) {
     try {
       const r = await api('points/renew', { point_id: point.id, days: n, amount: amount === '' ? null : Number(amount) })
       setDoneTo(r.expires_at)
-      setMsg(`Здравствуйте! Подписка iMag на ${r.count} ${r.count === 1 ? 'кассу' : 'кассы'} продлена до ${fmtDate(r.expires_at)}.`
+      setMsg(`Здравствуйте! Подписка iMag на ${r.count} ${plural(r.count, ['кассу', 'кассы', 'касс'])} продлена до ${fmtDate(r.expires_at)}.`
         + (kaspiPhone ? ` Оплата на Kaspi: ${kaspiPhone}.` : ''))
       toast.ok(`Точка продлена до ${fmtDate(r.expires_at)}`)
       onDone()
@@ -711,10 +716,14 @@ function PointRenewModal({ point, members, kaspiPhone, onClose, onDone }) {
   return (
     <Modal title="Продлить точку" onClose={onClose} keepOpen>
       <div className="muted2">{point.name}: {members.map(m => m.customer).join(', ')}</div>
-      <div className="row">
-        <input type="number" min="1" value={days} onChange={e => setDays(e.target.value)} style={{ maxWidth: 110 }} />
+      {/* Подпись у поля и выбранный пресет подсвечен: голое «30» рядом с
+          кнопками «30 дн / 90 дн / 1 год» не говорило, что это и что выбрано. */}
+      <div className="row" style={{ alignItems: 'flex-end' }}>
+        <label style={{ maxWidth: 110 }}>Дней
+          <input type="number" min="1" value={days} onChange={e => setDays(e.target.value)} /></label>
         {[30, 90, 365].map(d => (
-          <button key={d} className="btn sm" onClick={() => setDays(d)}>{d === 365 ? '1 год' : d + ' дн'}</button>
+          <button key={d} className={'btn sm' + (n === d ? ' on' : '')} aria-pressed={n === d}
+            onClick={() => setDays(d)}>{d === 365 ? '1 год' : d + ' дн'}</button>
         ))}
       </div>
       <label>Сумма за всю точку, ₸

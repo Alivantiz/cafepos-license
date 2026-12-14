@@ -92,6 +92,6 @@ export function groupByPoint(licenses = [], trials = [], points = []) {
 
 /** Текст для поиска: у точки — её имя и всё, что ищется у её касс. */
 export function searchText(c) {
-  const one = (x) => `${x.customer || ''} ${x.contact || ''} ${x.machine_id || ''} ${x.subject || ''}`
+  const one = (x) => `${x.customer || ''} ${x.shop || ''} ${x.contact || ''} ${x.machine_id || ''} ${x.subject || ''}`
   return (c.kind === 'point' ? [c.point.name, ...c.members.map(one)].join(' ') : one(c)).toLowerCase()
 }

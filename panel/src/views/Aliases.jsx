@@ -5,7 +5,7 @@
 // магазины начинают распознавать эту строку сами, включая те, где этого товара
 // ещё не видели. Очередь идёт по частоте: сперва то, что реально возят.
 import { useEffect, useMemo, useState } from 'react'
-import { api, useApi, fmtDate } from '../api'
+import { api, useApi, fmtDate, plural } from '../api'
 import { toast, confirmDialog } from '../ui'
 
 export const aliasPendingCount = (rows) => (rows || []).length
@@ -251,10 +251,10 @@ function AliasCard({ r, onDone, tab, showStatus }) {
       <div className="muted" style={{ fontSize: 13, marginTop: 4 }}>
         {r.supplier ? `${r.supplier} · ` : ''}
         {r.supplier_code ? `арт. ${r.supplier_code} · ` : ''}
-        встречалось {r.hits || 1} раз{(r.hits || 1) > 1 ? 'а' : ''}
+        встречалось {r.hits || 1} {plural(r.hits || 1, ['раз', 'раза', 'раз'])}
         {/* Из скольких магазинов пришло: сколько точек ждут этой привязки —
             главный довод разобрать строку сейчас, а не потом. */}
-        {r.venues > 1 ? ` в ${r.venues} точках` : ''}
+        {r.venues > 1 ? ` в ${r.venues} ${plural(r.venues, ['точке', 'точках', 'точках'])}` : ''}
         {r.updated_at ? ` · ${fmtDate(r.updated_at)}` : ''}
       </div>
 
@@ -275,12 +275,12 @@ function AliasCard({ r, onDone, tab, showStatus }) {
                 <div className="row" style={{ marginTop: 8, gap: 8, flexWrap: 'wrap' }}>
                   {(r.proposals || []).map(p => (
                     <button key={p.code} className="btn sm" disabled={busy} onClick={() => bind(p.code)}>
-                      {p.code} · {p.venues} {p.venues === 1 ? 'точка' : p.venues < 5 ? 'точки' : 'точек'}
+                      {p.code} · {p.venues} {plural(p.venues, ['точка', 'точки', 'точек'])}
                     </button>
                   ))}
                 </div>
               </>
-            : <>магазины уже привязали <b>{r.proposed}</b> ({r.proposed_venues} {r.proposed_venues === 1 ? 'точка' : r.proposed_venues < 5 ? 'точки' : 'точек'})</>}
+            : <>магазины уже привязали <b>{r.proposed}</b> ({r.proposed_venues} {plural(r.proposed_venues, ['точка', 'точки', 'точек'])})</>}
           {!r.disputed && <CodeName r={r} />}
           {!r.disputed && r.risky && (
             <div style={{ color: 'var(--bad)', marginTop: 4 }}>
@@ -291,8 +291,10 @@ function AliasCard({ r, onDone, tab, showStatus }) {
           )}
           {!r.disputed && !bound && (
             <div className="row" style={{ marginTop: 8, gap: 8 }}>
-              <button className="btn sm pri" disabled={busy} onClick={() => bind(r.proposed)}>
-                ✓ Согласиться: {r.proposed}
+              {/* Опасный код — не главной кнопкой: красное «внутренний код» над
+                  синим «Согласиться» говорило «нельзя» и «жми» одновременно. */}
+              <button className={'btn sm' + (r.risky ? '' : ' pri')} disabled={busy} onClick={() => bind(r.proposed)}>
+                {r.risky ? 'Всё равно привязать' : '✓ Согласиться'}: {r.proposed}
               </button>
             </div>
           )}
@@ -327,7 +329,7 @@ function AliasCard({ r, onDone, tab, showStatus }) {
             <button className={'btn sm' + (r.proposed && !bound ? '' : ' pri')} disabled={busy} onClick={bind}>{bound ? 'Изменить код' : 'Привязать'}</button>
             {bound
               ? <button className="btn sm" disabled={busy} onClick={unbind}>Отвязать</button>
-              : <button className="btn sm" disabled={busy} onClick={reject}>Мусор</button>}
+              : <button className="btn sm" disabled={busy} onClick={reject}>Не товар</button>}
           </div>
         </>
       )}
