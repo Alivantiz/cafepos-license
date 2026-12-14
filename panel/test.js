@@ -2114,8 +2114,8 @@ async function testClientCardRender() {
   const paidAt = new Date(Date.now() - 4 * 60000).toISOString()
   const hm = new Date(paidAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
   const paid = renderToString(React.createElement(ClientCard, { ...base, missingCols: [], c: { ...c, paid_claim_at: paidAt } }))
-  assert.ok(paid.includes(`Оплатил(а) в ${hm} — проверьте Kaspi`), 'пометка «оплатил» со временем нажатия')
-  assert.ok((paid.match(/>Продлить</g) || []).length >= 2, 'рядом — кнопка продления (то же окно, что и ниже)')
+  assert.ok(paid.includes(`в ${hm} нажал «Я оплатил» — проверьте Kaspi и продлите`), 'пометка «оплатил» со временем нажатия')
+  assert.strictEqual((paid.match(/>Продлить</g) || []).length, 1, 'кнопка «Продлить» одна — в пометке второй нет')
   const renewedAfter = renderToString(React.createElement(ClientCard, { ...base, missingCols: [],
     c: { ...c, paid_claim_at: paidAt, renewals: [{ created_at: new Date().toISOString(), days: 30 }] } }))
   assert.ok(!renewedAfter.includes('проверьте Kaspi'), 'продлили после нажатия — пометки нет')

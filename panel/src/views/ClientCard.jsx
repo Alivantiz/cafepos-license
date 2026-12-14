@@ -174,6 +174,15 @@ export default function ClientCard({ c, kaspiPhone, cities, onBack, onChanged, o
         </div>
       </div>
 
+      {/* Клиент перевёл деньги и нажал на кассе «Я оплатил» — касса стоит и
+          ждёт. Над кнопкой «Продлить»: пометка — повод, кнопка — действие,
+          второй «Продлить» в самой пометке только путал */}
+      {paidAt && (
+        <div className="plate warn" style={{ marginBottom: 10 }}>
+          <b>{`${daysAgo(paidAt) > 0 ? fmtDate(paidAt) + ' ' : ''}в ${hhmm(paidAt)} нажал «Я оплатил» — проверьте Kaspi и продлите`}</b>
+        </div>
+      )}
+
       <div className="row" style={{ gap: 8, flexWrap: 'nowrap', marginBottom: 14 }}>
         {/* Горячий триал — главный повод действовать: лицензию выпускаем
             прямо отсюда, сразу на его компьютер. */}
@@ -184,21 +193,6 @@ export default function ClientCard({ c, kaspiPhone, cities, onBack, onChanged, o
         {!trial && c.id && <button className="ib" aria-label="Ещё действия" title="Ещё" onClick={() => setMenu(true)}>{Icon.more}</button>}
       </div>
 
-      {/* Клиент перевёл деньги и нажал на кассе «Я оплатил» — касса стоит и
-          ждёт. «Продлить» — тот же лист, что у кнопки выше. */}
-      {paidAt && (
-        <div className="plate warn" style={{ marginBottom: 14 }}>
-          <div className="row" style={{ flexWrap: 'nowrap' }}>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <b>{`Оплатил(а) в ${hhmm(paidAt)} — проверьте Kaspi`}</b>
-              <div style={{ marginTop: 4, color: 'var(--mut)' }}>
-                {daysAgo(paidAt) > 0 ? `${fmtDate(paidAt)} · ` : ''}клиент нажал на кассе «Я оплатил». Касса откроется сама: в первые 10 минут после нажатия — за полминуты, позже — до 15 минут.
-              </div>
-            </div>
-            <button className="pill pri" onClick={() => setRenew(true)}>Продлить</button>
-          </div>
-        </div>
-      )}
 
       {!c.telemetry && (
         <div className="plate mut" style={{ marginBottom: 14 }}>
