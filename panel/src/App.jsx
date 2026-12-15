@@ -8,6 +8,7 @@ import { actionableTrials } from './views/Trials'
 import Requests, { pendingCount } from './views/Requests'
 import Catalog from './views/Catalog'
 import Aliases from './views/Aliases'
+import Techcards from './views/Techcards'
 import Invoices, { ModelSheet } from './views/Invoices'
 import PayInfo from './views/PayInfo'
 import Cloud, { brokenCount } from './views/Cloud'
@@ -17,7 +18,7 @@ import TabBar, { SettingsIcon } from './tabbar'
 
 const LABELS = {
   summary: 'Сводка', clients: 'Клиенты', requests: 'Заявки',
-  catalog: 'Новые', review: 'Проверка', aliases: 'Названия', invoices: 'Накладные',
+  catalog: 'Новые', review: 'Проверка', aliases: 'Названия', invoices: 'Накладные', techcards: 'Техкарты',
   pay: 'Оплата лицензии',
 }
 
@@ -25,8 +26,8 @@ const LABELS = {
 // и пятая «Ещё» списком — плохой ответ: что за ней спрятано, перестают
 // открывать вовсе. Поэтому:
 //   «Пробные» — не вкладка, а фильтр в «Клиентах»: тот же список до оплаты;
-//   «Товары» — четыре очереди со счётчиками (новые карточки, перепроверка,
-//   названия, накладные): одна работа — разобрать товар.
+//   «Товары» — очереди со счётчиками (новые карточки, перепроверка,
+//   названия, накладные, техкарты кафе): одна работа — разобрать товар.
 // «Облако» вкладкой не стало: это индикатор — красный баннер в «Клиентах»,
 // когда что-то сломалось, и строка в «Настройках».
 const GROUPS = [
@@ -34,7 +35,7 @@ const GROUPS = [
   { id: 'summary', label: 'Сводка', views: ['summary'], urgent: true },
   { id: 'clients', label: 'Клиенты', views: ['clients'], urgent: true },
   { id: 'requests', label: 'Заявки', views: ['requests'], urgent: true },
-  { id: 'goods', label: 'Товары', views: ['catalog', 'review', 'aliases', 'invoices'] },
+  { id: 'goods', label: 'Товары', views: ['catalog', 'review', 'aliases', 'invoices', 'techcards'] },
 ]
 const groupOf = (view) => GROUPS.find(g => g.views.includes(view)) || GROUPS[0]
 // «Оплата лицензии» — настройка, которую трогают раз в полгода: открывается
@@ -202,6 +203,9 @@ function Panel() {
       setBadges(b => ({ ...b, invoices: d.total ?? (d.rows || []).length }))).catch(() => {})
     api('aliases/list', { countOnly: true }).then(d =>
       setBadges(b => ({ ...b, aliases: d.total ?? (d.rows || []).length }))).catch(() => {})
+    // Своды техкарт на проверку. Без SQL каталога в облаке — ошибка, бейджа нет
+    api('techcards/list', { countOnly: true }).then(d =>
+      setBadges(b => ({ ...b, techcards: d.total ?? 0 }))).catch(() => {})
     // Кассы, сообщившие о беде, плюс само облако лицензий.
     api('health').then(d =>
       setBadges(b => ({ ...b, clients: (d.sos || 0) + (d.ok ? 0 : 1) }))).catch(() => {})
@@ -215,6 +219,7 @@ function Panel() {
   const setReviewCount = useCallback((n) => setBadges(b => ({ ...b, review: n })), [])
   const setAliasCount = useCallback((n) => setBadges(b => ({ ...b, aliases: n })), [])
   const setInvoiceCount = useCallback((n) => setBadges(b => ({ ...b, invoices: n })), [])
+  const setTechcardCount = useCallback((n) => setBadges(b => ({ ...b, techcards: n })), [])
 
   useEffect(() => {
     reloadBadges()
@@ -253,9 +258,9 @@ function Panel() {
     // Облако живёт за баннером в «Клиентах» — его беда считается тут же.
     clients: (badges.clients || 0) + (badges.cloud || 0) + actionableTrials(trials),
     requests: badges.requests || 0,
-    goods: (badges.invoices || 0) + (badges.catalog || 0) + (badges.aliases || 0),
+    goods: (badges.invoices || 0) + (badges.catalog || 0) + (badges.aliases || 0) + (badges.techcards || 0),
   }
-  const QUEUE_BADGE = { catalog: badges.catalog, review: badges.review, aliases: badges.aliases, invoices: badges.invoices }
+  const QUEUE_BADGE = { catalog: badges.catalog, review: badges.review, aliases: badges.aliases, invoices: badges.invoices, techcards: badges.techcards }
 
   // «Обновить» и время в шапке относились ТОЛЬКО к клиентам: остальные вкладки
   // грузятся своими хуками. Вкладка регистрирует здесь свою перезагрузку.
@@ -274,7 +279,7 @@ function Panel() {
   // «Товары» открываются на той очереди, где есть работа: раньше всегда
   // «Накладные», а основная очередь жила в другом месте.
   const gotoGoods = () => {
-    const order = ['catalog', 'review', 'aliases', 'invoices']
+    const order = ['catalog', 'review', 'aliases', 'invoices', 'techcards']
     goto(order.find(v => (QUEUE_BADGE[v] || 0) > 0) || 'catalog')
   }
   const gotoGroup = (id) => id === 'goods' ? gotoGoods() : goto(GROUPS.find(g => g.id === id).views[0])
@@ -384,6 +389,7 @@ function Panel() {
           <Aliases onReload={setViewReload} onCounts={setAliasCount} />
         )}
         {!cardAlone && view === 'invoices' && <Invoices onReload={setViewReload} onCounts={setInvoiceCount} />}
+        {!cardAlone && view === 'techcards' && <Techcards onReload={setViewReload} onCounts={setTechcardCount} />}
         {!cardAlone && view === 'pay' && <PayInfo />}
       </main>
 

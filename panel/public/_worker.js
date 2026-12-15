@@ -47,6 +47,37 @@ async function sqlHint(res, cols) {
   return `Supabase: ${res.status} ${text}`
 }
 
+// ── Общий каталог техкарт ─────────────────────────────────────────────
+export const TC_STATUSES = ['pending', 'approved', 'rejected']
+export const TC_UNITS = ['г', 'мл', 'шт']
+
+// Правка вендора перед одобрением → шаблон для mon_tc_approve. Облако
+// проверяет то же самое, здесь — чтобы ответить по-человечески сразу.
+// Раздел обязателен: по нему касса находит или заводит категорию меню.
+export function techcardTpl(t) {
+  const name = String(t?.name ?? '').trim()
+  if (name.length < 2 || name.length > 80) return { error: 'Название — от 2 до 80 знаков' }
+  const section = String(t?.section ?? '').trim()
+  if (!section) return { error: 'Укажите раздел — по нему касса заводит категорию меню' }
+  if (section.length > 40) return { error: 'Раздел — не длиннее 40 знаков' }
+  const lines = []
+  for (const l of Array.isArray(t?.lines) ? t.lines : []) {
+    const product = String(l?.product ?? '').trim()
+    const qty = Math.round(Number(String(l?.qty ?? '').replace(',', '.')) * 100) / 100
+    if (!product) return { error: 'Пустое название продукта' }
+    if (!(qty > 0 && qty < 100000)) return { error: `«${product}»: количество должно быть больше нуля` }
+    if (!TC_UNITS.includes(l?.unit)) return { error: `«${product}»: единица — г, мл или шт` }
+    lines.push({ product, qty, unit: l.unit, ...(l.prep ? { prep: true } : {}) })
+  }
+  if (!lines.length) return { error: 'В составе нет ни одного продукта' }
+  const num = (v) => (v === '' || v == null ? null : Number(String(v).replace(',', '.')))
+  const out = num(t?.out_qty)
+  if (out != null && !(out > 0 && out < 100000)) return { error: 'Выход — больше нуля' }
+  const cook = num(t?.cook_min)
+  if (cook != null && !(cook >= 0 && cook <= 600)) return { error: 'Время — от 0 до 600 минут' }
+  return { tpl: { name, section, out_qty: out, cook_min: cook == null ? null : Math.round(cook), lines } }
+}
+
 // ── Реквизиты оплаты лицензии ─────────────────────────────────────────
 // Цена, Kaspi QR и контакты, которые касса показывает на экране активации.
 // Живут в mon_settings, а не в коде кассы: QR самозанятого и цена меняются,
@@ -2353,6 +2384,72 @@ export default {
           if (!r.ok) return json({ error: `Supabase: ${r.status} ${await r.text()}` }, 502)
           const [row] = await r.json()
           return json({ ok: true, row })
+        }
+
+        return json({ error: 'Неизвестный путь' }, 404)
+      }
+
+      // --- Вкладка «Техкарты»: общий каталог техкарт (проект монитора) ---
+      // Кассы анонимно присылают свои техкарты; облако сводит блюда, которые
+      // прислали 3 и больше точек (медиана брутто по продукту, который есть хотя
+      // бы у половины). Вендор правит и одобряет — на кассы уходит только
+      // одобренное. SQL — supabase/techcards-schema.sql репозитория кассы.
+      if (pathname.startsWith('/api/techcards/')) {
+        const db2 = sb2(env)
+        if (!db2.url || !env.MONITOR_SUPABASE_SERVICE_ROLE_KEY) {
+          return json({ error: 'Не заданы секреты MONITOR_SUPABASE_URL / MONITOR_SUPABASE_SERVICE_ROLE_KEY' }, 500)
+        }
+        const rpc = (fn, body) => sbFetch(`${db2.url}/rest/v1/rpc/${fn}`, {
+          method: 'POST', headers: db2.headers, body: JSON.stringify(body || {})
+        })
+        const tcError = async (r) => {
+          const text = await r.text()
+          if (r.status === 404 || /PGRST202|Could not find the function/.test(text)) {
+            return 'В облаке нет каталога техкарт — выполните supabase/techcards-schema.sql (репозиторий кассы) в проекте монитора'
+          }
+          // Отказ самой функции (raise exception) — уже человеческим текстом
+          try { const m = JSON.parse(text)?.message; if (m) return m } catch { /* не JSON */ }
+          return `Supabase: ${r.status} ${text}`
+        }
+
+        // Список и счётчик. Свод пересчитывается на каждом открытии: присланного
+        // немного, а без пересчёта вкладка показывала бы вчерашние медианы.
+        if (pathname === '/api/techcards/list') {
+          const { status, countOnly } = await request.json().catch(() => ({}))
+          const st = TC_STATUSES.includes(status) ? status : 'pending'
+          const b = await rpc('mon_tc_rebuild', {})
+          if (!b.ok) return json({ error: await tcError(b) }, 502)
+          const total = Number(await b.json()) || 0
+          if (countOnly) return json({ total })
+          const r = await sbFetch(`${db2.url}/rest/v1/mon_tc_review?status=eq.${st}&order=points.desc,name.asc&limit=500`,
+            { headers: db2.headers })
+          if (!r.ok) return json({ error: await tcError(r) }, 502)
+          const rows = await r.json()
+          // Что уже стоит на кассах: версия и правка вендора — от неё и начинаем
+          const t = await sbFetch(`${db2.url}/rest/v1/mon_tc_templates?select=kind,grp,name,section,out_qty,cook_min,lines,points,version,approved_at&limit=2000`,
+            { headers: db2.headers })
+          if (!t.ok) return json({ error: await tcError(t) }, 502)
+          const by = new Map((await t.json()).map(x => [x.kind + '|' + x.grp, x]))
+          return json({ total, rows: rows.map(x => ({ ...x, template: by.get(x.kind + '|' + x.grp) ?? null })) })
+        }
+
+        if (pathname === '/api/techcards/approve') {
+          const { kind, grp, tpl } = await request.json().catch(() => ({}))
+          if (!['dish', 'prep'].includes(kind) || !grp) return json({ error: 'Не указана техкарта' }, 400)
+          const v = techcardTpl(tpl)
+          if (v.error) return json({ error: v.error }, 400)
+          const r = await rpc('mon_tc_approve', { p_kind: kind, p_grp: String(grp), p_tpl: v.tpl })
+          if (!r.ok) return json({ error: await tcError(r) }, 502)
+          return json({ ok: true, version: Number(await r.json()) || 1 })
+        }
+
+        if (pathname === '/api/techcards/reject') {
+          const { kind, grp } = await request.json().catch(() => ({}))
+          if (!['dish', 'prep'].includes(kind) || !grp) return json({ error: 'Не указана техкарта' }, 400)
+          const r = await rpc('mon_tc_reject', { p_kind: kind, p_grp: String(grp) })
+          if (!r.ok) return json({ error: await tcError(r) }, 502)
+          if ((await r.json()) !== 'ok') return json({ error: 'Свода уже нет — обновите список' }, 404)
+          return json({ ok: true })
         }
 
         return json({ error: 'Неизвестный путь' }, 404)

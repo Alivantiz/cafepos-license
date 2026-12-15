@@ -592,7 +592,7 @@ async function testViewsRender() {
   const { default: App } = await import(pathToFileURL(out).href)
   fs.unlinkSync(out)
 
-  for (const view of ['summary', 'clients', 'trials', 'requests', 'catalog', 'review', 'aliases', 'invoices', 'pay', 'clients/A1']) {
+  for (const view of ['summary', 'clients', 'trials', 'requests', 'catalog', 'review', 'aliases', 'invoices', 'techcards', 'pay', 'clients/A1']) {
     globalThis.location = { hash: '#/' + view, href: 'https://x.test/#/' + view }
     const html = renderToString(React.createElement(App))
     assert.ok(html.includes('iMag'), `вкладка «${view}» отрисовалась`)
@@ -2345,10 +2345,110 @@ async function testPointGrouping() {
   console.log('список по точкам: OK')
 }
 
+// ── Общий каталог техкарт ─────────────────────────────────────────────
+// Своды (3+ кафе, медиана) строит облако; панель пересчитывает свод при
+// открытии, показывает, что уже стоит на кассах, и проверяет правку вендора
+// до облака — чтобы ответить по-человечески сразу.
+async function testTechcards() {
+  const { techcardTpl } = await import('./public/_worker.js')
+  assert.ok(techcardTpl({ name: 'П', section: 'Горячее', lines: [{ product: 'Рис', qty: 1, unit: 'г' }] }).error, 'название из одной буквы — отказ')
+  assert.match(techcardTpl({ name: 'Плов', lines: [{ product: 'Рис', qty: 1, unit: 'г' }] }).error, /раздел/, 'без раздела — отказ: по нему касса заводит категорию')
+  assert.match(techcardTpl({ name: 'Плов', section: 'Горячее', lines: [{ product: 'Рис', qty: 0, unit: 'г' }] }).error, /больше нуля/)
+  assert.match(techcardTpl({ name: 'Плов', section: 'Горячее', lines: [{ product: 'Рис', qty: 1, unit: 'кг' }] }).error, /г, мл или шт/)
+  assert.match(techcardTpl({ name: 'Плов', section: 'Горячее', lines: [] }).error, /нет ни одного/)
+  assert.deepStrictEqual(techcardTpl({ name: ' Плов ', section: 'Горячее', out_qty: '350', cook_min: '',
+    lines: [{ product: 'Рис', qty: '100,5', unit: 'г' }, { product: 'Тесто', qty: 60, unit: 'г', prep: true }] }).tpl,
+  { name: 'Плов', section: 'Горячее', out_qty: 350, cook_min: null,
+    lines: [{ product: 'Рис', qty: 100.5, unit: 'г' }, { product: 'Тесто', qty: 60, unit: 'г', prep: true }] },
+  'запятая в граммах, пустое время, пометка заготовки')
+
+  const tmp = path.join(os.tmpdir(), 'imag_panel_tc_test_' + Date.now() + '.mjs')
+  fs.copyFileSync(WORKER_PATH, tmp)
+  let worker
+  try { worker = (await import(pathToFileURL(tmp).href)).default } finally { fs.unlinkSync(tmp) }
+  const call = (p, body) => worker.fetch(new Request('https://x.test' + p, {
+    method: 'POST', headers: { 'x-panel-key': 'secret' }, body: JSON.stringify(body || {})
+  }), { PANEL_PASSWORD: 'secret', SUPABASE_URL: 'https://db.test', SUPABASE_SERVICE_ROLE_KEY: 'k',
+       MONITOR_SUPABASE_URL: 'https://mon.test', MONITOR_SUPABASE_SERVICE_ROLE_KEY: 'mk' })
+
+  assert.strictEqual((await call('/api/techcards/approve', { kind: 'dish' })).status, 400, 'одобрение без свода — 400')
+  assert.strictEqual((await call('/api/techcards/approve', { kind: 'dish', grp: 'плов', tpl: { name: 'Плов' } })).status, 400, 'кривая правка — 400 до облака')
+  assert.strictEqual((await call('/api/techcards/reject', { kind: 'x', grp: 'плов' })).status, 400)
+  assert.strictEqual((await call('/api/techcards/нет', {})).status, 404)
+
+  const real = global.fetch
+  try {
+    // SQL ещё не выполнен — внятная подсказка, что выполнить
+    global.fetch = async () => new Response(JSON.stringify({ code: 'PGRST202', message: 'Could not find the function public.mon_tc_rebuild' }), { status: 404 })
+    const miss = await call('/api/techcards/list', {})
+    assert.strictEqual(miss.status, 502)
+    assert.match((await miss.json()).error, /techcards-schema\.sql/)
+
+    // Список: сперва пересчёт свода, затем очередь и что уже на кассах
+    const asked = []
+    global.fetch = async (url, init) => {
+      const u = String(url)
+      asked.push((init?.method || 'GET') + ' ' + u)
+      if (u.includes('/rpc/mon_tc_rebuild')) return new Response('2', { status: 200 })
+      if (u.includes('/mon_tc_review')) return new Response(JSON.stringify([{ kind: 'dish', grp: 'плов', name: 'плов', points: 4, lines: [] }]), { status: 200 })
+      if (u.includes('/mon_tc_templates')) return new Response(JSON.stringify([{ kind: 'dish', grp: 'плов', name: 'Плов', version: 2 }]), { status: 200 })
+      if (u.includes('/rpc/mon_tc_approve')) {
+        const b = JSON.parse(init.body)
+        assert.deepStrictEqual(Object.keys(b), ['p_kind', 'p_grp', 'p_tpl'])
+        return new Response('3', { status: 200 })
+      }
+      if (u.includes('/rpc/mon_tc_reject')) return new Response('"not_found"', { status: 200 })
+      return new Response('[]', { status: 200 })
+    }
+    const list = await (await call('/api/techcards/list', { status: 'pending' })).json()
+    assert.ok(asked[0].includes('/rpc/mon_tc_rebuild'), 'свод пересчитан до чтения очереди')
+    assert.ok(asked[1].includes('status=eq.pending'))
+    assert.strictEqual(list.total, 2)
+    assert.strictEqual(list.rows[0].template.version, 2, 'к своду приложен шаблон, что уже на кассах')
+    assert.deepStrictEqual(await (await call('/api/techcards/list', { countOnly: true })).json(), { total: 2 }, 'счётчик — без чтения очереди')
+
+    const ok = await call('/api/techcards/approve', { kind: 'dish', grp: 'плов',
+      tpl: { name: 'Плов', section: 'Горячее', lines: [{ product: 'Рис', qty: 100, unit: 'г' }] } })
+    assert.deepStrictEqual(await ok.json(), { ok: true, version: 3 })
+    assert.strictEqual((await call('/api/techcards/reject', { kind: 'dish', grp: 'плов' })).status, 404, 'свода уже нет — 404')
+
+    // Отказ самой функции — её текстом
+    global.fetch = async () => new Response(JSON.stringify({ code: 'P0001', message: 'Свода «плов» нет — обновите очередь' }), { status: 400 })
+    const gone = await call('/api/techcards/approve', { kind: 'dish', grp: 'плов', tpl: { name: 'Плов', section: 'Горячее', lines: [{ product: 'Рис', qty: 1, unit: 'г' }] } })
+    assert.strictEqual((await gone.json()).error, 'Свода «плов» нет — обновите очередь')
+  } finally { global.fetch = real }
+
+  // Карточка свода: медианы в черновике, названия — от прошлой правки вендора
+  const esbuild = await import('esbuild')
+  const out = path.join(__dirname, '.techcards-render-test.mjs')
+  await esbuild.build({
+    entryPoints: [path.join(__dirname, 'src', 'views', 'Techcards.jsx')],
+    bundle: true, format: 'esm', jsx: 'automatic', outfile: out,
+    external: ['react', 'react/jsx-runtime', 'react-dom'], loader: { '.css': 'empty' },
+  })
+  const mod = await import(pathToFileURL(out).href)
+  fs.unlinkSync(out)
+  const r = { kind: 'dish', grp: 'плов', name: 'плов', points: 5, decided_points: 4, out_qty: 350, cook_min: 4, status: 'pending',
+    lines: [{ key: 'рис', product: 'рис девзира', unit: 'г', median: 102.5, min: 90, max: 120, points: 5, prep: false },
+            { key: 'тесто', product: 'тесто', unit: 'г', median: 60, min: 60, max: 60, points: 3, prep: true }],
+    template: { name: 'Плов', section: 'Горячее', version: 2, points: 4, approved_at: '2026-12-10T00:00:00Z', lines: [{ product: 'Рис девзира (лазер)', qty: 100, unit: 'г' }] } }
+  const d = mod.draftOf(r)
+  assert.strictEqual(d.name, 'Плов')
+  assert.strictEqual(d.section, 'Горячее')
+  assert.deepStrictEqual(d.lines.map(l => [l.product, l.qty, l.prep]), [['Рис девзира', '102,5', false], ['Тесто', '60', true]])
+  const { renderToString } = await import('react-dom/server')
+  const React = await import('react')
+  globalThis.location = { hash: '#/techcards', href: 'https://x.test/#/techcards' }
+  const html = renderToString(React.createElement(mod.default, {}))
+  assert.ok(html.includes('Загрузка'), 'вкладка рисуется до ответа сервера')
+  console.log('каталог техкарт: OK')
+}
+
 try {
   await testServerRoutes()
   await testPointGrouping()
   await testAliasRoutes()
+  await testTechcards()
   await testHealthRoute()
   await testMissingColumns()
   await testCmdRoute()

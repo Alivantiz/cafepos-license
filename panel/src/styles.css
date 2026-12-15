@@ -605,7 +605,7 @@ button.stat { font: inherit; color: inherit; text-align: left; background: none;
 .subtabs.q .seg { flex: 1; display: flex; flex-direction: column; align-items: center; line-height: 1.15; padding: 5px 4px; font-size: 13px; }
 .subtabs.q .seg .n { font-size: 12px; font-weight: 700; color: var(--mut2); font-variant-numeric: tabular-nums; }
 .subtabs.q .seg.on .n { color: var(--accent); }
-@media (min-width: 861px) { .subtabs.q { flex: 0 1 520px; } }
+@media (min-width: 861px) { .subtabs.q { flex: 0 1 640px; } }
 
 /* Шапка в режиме выбора или внутри категории: место под неё даёт App. */
 .topbar:has(#topslot:not(:empty)) > :not(#topslot) { display: none; }
