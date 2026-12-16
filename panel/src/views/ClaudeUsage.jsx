@@ -149,12 +149,30 @@ export default function ClaudeUsage() {
           <div className="muted2" style={{ marginBottom: 6 }}>
             Пополнение — сколько стало на счёте после него (страница Billing в Console). Мало — push на телефон раз в сутки.
           </div>
-          <div className="row" style={{ gap: 8 }}>
-            <input value={form.topup} onChange={set('topup')} inputMode="decimal" placeholder="Пополнение, $"
-              aria-label="Пополнение, $" style={{ flex: '1 1 90px', minWidth: 0 }} />
-            <input type="date" value={form.at} onChange={set('at')} aria-label="Дата пополнения" style={{ flex: '1 1 130px', minWidth: 0 }} />
-            <input value={form.thr} onChange={set('thr')} inputMode="decimal" placeholder="Порог, $"
-              aria-label="Порог, $" title="Напомнить, когда остаток ниже" style={{ flex: '1 1 70px', minWidth: 0 }} />
+          {/* Подписи над полями: подсказка внутри поля пропадает, как только в нём
+              число, и на телефоне было не понять, что куда (16.12.2026) */}
+          <div className="row" style={{ gap: 8, alignItems: 'flex-end' }}>
+            <label style={{ flex: '1 1 90px', minWidth: 0 }}>
+              <div className="muted2" style={{ fontSize: 12, marginBottom: 2 }}>На счёте, $</div>
+              <input value={form.topup} onChange={set('topup')} inputMode="decimal" placeholder="6"
+                aria-label="На счёте, $" style={{ width: '100%' }} />
+            </label>
+            <label style={{ flex: '1 1 130px', minWidth: 0 }}>
+              <div className="muted2" style={{ fontSize: 12, marginBottom: 2 }}>Дата</div>
+              <input type="date" value={form.at} onChange={set('at')} aria-label="Дата пополнения" style={{ width: '100%' }} />
+            </label>
+            <label style={{ flex: '1 1 90px', minWidth: 0 }}>
+              <div className="muted2" style={{ fontSize: 12, marginBottom: 2 }}>Напомнить, когда меньше, $</div>
+              <input value={form.thr} onChange={set('thr')} inputMode="decimal" placeholder="2"
+                aria-label="Напомнить, когда меньше, $" style={{ width: '100%' }} />
+            </label>
+          </div>
+          {Number(form.thr) >= Number(form.topup) && Number(form.topup) > 0 && (
+            <div className="muted2" style={{ color: 'var(--danger, #c0392b)', marginTop: 4 }}>
+              Порог не меньше суммы на счёте — напоминание будет приходить каждый день
+            </div>
+          )}
+          <div className="row" style={{ marginTop: 8 }}>
             <button className="btn sm pri" disabled={busy} onClick={save}>Сохранить</button>
           </div>
         </div>
