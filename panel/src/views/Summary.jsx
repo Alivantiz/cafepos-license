@@ -12,6 +12,7 @@ import { RenewSheet, PointRenewModal, sosActive } from './ClientCard'
 import { ApproveModal, isWaiting, whenText } from './Requests'
 import { BIZ } from './Trials'
 import Payments from './Payments'
+import ClaudeUsage from './ClaudeUsage'
 
 /** Сколько «оплатили» ждут продления — это и есть счётчик на вкладке «Сводка». */
 export const paidCount = (licenses) => (licenses || []).filter(c => !c.hidden && paidClaim(c)).length
@@ -191,6 +192,10 @@ export default function Summary({ data, onOpen, onFilter, onChanged }) {
           </div>
           <Chart days={series} height={130} />
         </div>
+
+        {/* Свои расходы: распознавание накладных у всех магазинов живёт на
+            счёте вендора у Anthropic. */}
+        <ClaudeUsage />
       </section>
 
       {payments && <Payments licenses={licenses} onOpen={onOpen} onClose={() => setPayments(false)} />}
