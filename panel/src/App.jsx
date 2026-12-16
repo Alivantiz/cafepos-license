@@ -101,7 +101,7 @@ function useTheme() {
     // Системная строка в приложении с домашнего экрана красится в theme-color.
     // Без подмены светлая тема оставалась с чёрной полосой сверху.
     document.querySelector('meta[name=theme-color]')
-      ?.setAttribute('content', eff === 'dark' ? '#0e1013' : '#f5f6f8')
+      ?.setAttribute('content', eff === 'dark' ? '#000000' : '#F2F2F7')
   }, [theme, eff])
   return [theme, setTheme]
 }
@@ -124,7 +124,7 @@ function Panel() {
   // Список клиентов с дневными итогами — самый тяжёлый запрос панели, и на
   // «Товарах» и «Заявках» он не нужен ни для чего.
   const needsClients = view === 'summary' || view === 'clients' || !!openClient
-  const { data, error, loading, reload, at } = useApi('clients', undefined, needsClients)
+  const { data, error, loading, reload } = useApi('clients', undefined, needsClients)
 
   // Открытие карточки клиента — шаг ВГЛУБЬ: «назад» (и свайп от края) должны
   // вернуть к списку. Смена вкладки шагом не считается, иначе назад пришлось бы
@@ -324,38 +324,46 @@ function Panel() {
       {/* Колонка: шапка — прокручиваемое содержимое — панель разделов.
           Шапка и панель СНАРУЖИ прокрутки, иначе содержимое проезжает над ними. */}
       <div className="col">
-        <div className="topbar">
-          {/* Сюда вкладки ставят свою шапку: режим выбора, вход в категорию,
-              «‹ Клиенты» у карточки. Пока слот не пуст, остальное спрятано. */}
-          <div id="topslot" />
-          {inGoods
-            ? <div className="subtabs q">
+        {/* Шапка над прокруткой — только для режима выбора и входа в
+            категорию: вкладки ставят туда своё (#topslot). Пустая — не видна. */}
+        <div className="topbar"><div id="topslot" /></div>
+
+      <main className="main">
+        {/* Крупный заголовок экрана, справа — его действие. Время загрузки и
+            «Обновить» здесь не нужны: панель перечитывает себя при возврате к
+            вкладке. Настройки — на «Сводке» (и в боковом меню на компьютере). */}
+        {!cardAlone && (
+          <div className="pagehead">
+            <div className="title-row">
+              <h1 className="ptitle">{inGoods ? 'Товары' : LABELS[view] || groupOf(view).label}</h1>
+              <div className="acts" id="titleslot">
+                {view === 'summary' && (
+                  <button className="ib md gray" onClick={() => setSettings(true)}
+                    aria-label="Настройки" title="Настройки"><SettingsIcon /></button>
+                )}
+                {view === 'clients' && (
+                  <button className="ib md" onClick={() => setIssue({})} aria-label="Новая лицензия"
+                    title="Новая лицензия">{Icon.plus}</button>
+                )}
+              </div>
+            </div>
+            {/* Очереди «Товаров» — капсулами со счётчиком работы */}
+            {inGoods && (
+              <div className="chips">
                 {GROUPS[3].views.map(v => (
-                  <button key={v} className={'seg' + (v === view ? ' on' : '')} onClick={() => goto(v)}>
-                    {LABELS[v]}<span className="n">{QUEUE_BADGE[v] == null ? '·' : QUEUE_BADGE[v].toLocaleString('ru-RU')}</span>
+                  <button key={v} className={'chip' + (v === view ? ' on' : '')} onClick={() => goto(v)}>
+                    {LABELS[v]} <span className="n">{QUEUE_BADGE[v] == null ? '·' : QUEUE_BADGE[v].toLocaleString('ru-RU')}</span>
                   </button>
                 ))}
               </div>
-            : <h1>{LABELS[view] || groupOf(view).label}</h1>}
-          {/* Время последней загрузки: без него не понять, свежие цифры или
-              вкладка провисела ночь. Кнопки «Обновить» нет: панель
-              перечитывает себя при возврате к вкладке, F5 оставляет на месте. */}
-          {!inGoods && <span className="muted2 spacer">
-            {loading ? 'обновляю…'
-              : isOwnData && at
-                ? 'данные на ' + new Date(at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
-                : ''}
-          </span>}
-          <button className="btn ghost icon" onClick={() => setSettings(true)}
-            aria-label="Настройки" title="Настройки"><SettingsIcon /></button>
-        </div>
-
-      <main className="main">
+            )}
+          </div>
+        )}
         {/* Баннер ошибки — только когда показывать вообще нечего, и только на
             вкладках, которые из этих данных и состоят. */}
         {needsClients && error && !data && (
-          <div className="card" style={{ borderColor: 'var(--bad)' }}>
-            <b>Не удалось загрузить данные.</b>
+          <div className="card" style={{ marginTop: 18 }}>
+            <b style={{ color: 'var(--red)' }}>Не удалось загрузить</b>
             <div className="muted" style={{ margin: '6px 0 12px' }}>{error}</div>
             <button className="btn pri" onClick={doReload}>Повторить</button>
           </div>
@@ -373,9 +381,9 @@ function Panel() {
               <Clients data={cleanData} onOpen={open} cities={cities} narrow={narrow}
                 filter={clientsFilter} setFilter={setClientsFilter}
                 openSubject={card ? current.subject : null}
-                onIssue={() => setIssue({})} onIssueFor={issueFor} />
+                onIssueFor={issueFor} />
             </div>
-            {card && <div className="pane card" style={{ padding: 14 }}>{card}</div>}
+            {card && <div className="pane">{card}</div>}
           </div>
         )}
         {!cardAlone && view === 'requests' && (
