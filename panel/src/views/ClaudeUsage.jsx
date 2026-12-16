@@ -15,13 +15,25 @@ import { toast } from '../ui'
 export const usd = (n) => (n == null || !Number.isFinite(Number(n)) ? '—' : '$' + Number(n).toFixed(2))
 const dm = (iso) => (iso ? iso.slice(8, 10) + '.' + iso.slice(5, 7) : '')
 
-/** Подпись под остатком: на сколько хватит или почему тревога. */
-export function leftText(b) {
-  if (!b) return 'впишите пополнение ниже'
-  if (b.remaining_usd <= 0) return 'исчерпан — распознавание встанет'
+const MONTHS = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек']
+const HERO = { flex: 1, minWidth: 0, background: 'var(--panel2)', borderRadius: 12, padding: '12px 14px' }
+const BIG = { fontSize: 34, fontWeight: 700, lineHeight: 1.15, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }
+const NUM = { color: 'var(--fg)', fontVariantNumeric: 'tabular-nums' }
+
+/** До какого числа хватит при среднем расходе: «24 янв». now — для тестов. */
+export function untilDate(b, now = Date.now()) {
+  if (!b) return '—'
+  if (b.remaining_usd <= 0) return 'кончилось'
+  if (b.days_left == null) return '—'
+  const t = new Date(now + Math.floor(b.days_left) * 86400000)
+  return `${t.getDate()} ${MONTHS[t.getMonth()]}`
+}
+export function untilSub(b) {
+  if (!b) return 'нет пополнения'
+  if (b.remaining_usd <= 0) return 'распознавание встанет'
   if (b.days_left == null) return 'расхода за неделю не было'
   const d = Math.floor(b.days_left)
-  return d < 1 ? 'хватит меньше чем на сутки' : `хватит примерно на ${d} дн`
+  return d < 1 ? 'меньше суток' : `≈ ${d} дн`
 }
 
 /** Поля формы → то, что принимает функция. null — заполнено не до конца. */
@@ -37,43 +49,6 @@ const formOf = (b) => ({
   at: b?.topup_at ?? new Date().toISOString().slice(0, 10),
   thr: b ? String(b.threshold_usd) : '10',
 })
-
-/** Простая полоса по дням: высота — доля от самого дорогого дня. */
-function Bars({ days }) {
-  if (!days?.length) return null
-  const max = Math.max(...days.map(x => x.usd), 0.01)
-  return (
-    <>
-      <div style={{ display: 'flex', alignItems: 'flex-end', gap: 2, height: 48, marginTop: 12 }}
-        role="img" aria-label={`Расход по дням, максимум ${usd(max)}`}>
-        {days.map(x => (
-          <div key={x.day} title={`${dm(x.day)}: ${usd(x.usd)}`}
-            style={{ flex: 1, height: `${Math.max(3, (x.usd / max) * 100)}%`, background: 'var(--accent)',
-              opacity: x.usd > 0 ? 0.85 : 0.2, borderRadius: 2 }} />
-        ))}
-      </div>
-      <div className="row" style={{ justifyContent: 'space-between', marginTop: 6, flexWrap: 'nowrap' }}>
-        <span className="muted2">{dm(days[0].day)}</span>
-        <span className="muted2" style={{ textAlign: 'right' }}>по {dm(days[days.length - 1].day)} · макс. {usd(max)} в день</span>
-      </div>
-    </>
-  )
-}
-
-function Split({ title, rows }) {
-  if (!rows?.length) return null
-  return (
-    <div style={{ marginTop: 10 }}>
-      <div className="muted2">{title}</div>
-      {rows.slice(0, 5).map(r => (
-        <div key={r.name} className="row" style={{ justifyContent: 'space-between', flexWrap: 'nowrap', gap: 8 }}>
-          <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.name}</span>
-          <b style={{ fontVariantNumeric: 'tabular-nums' }}>{usd(r.usd)}</b>
-        </div>
-      ))}
-    </div>
-  )
-}
 
 export default function ClaudeUsage() {
   const q = useApi('claude/usage')
@@ -110,44 +85,39 @@ export default function ClaudeUsage() {
 
       {d?.ok && (
         <>
-          <div className="stats">
-            <div>
-              <div className="l">За месяц</div>
-              <div className="n">{usd(d.month.usd)}</div>
-              <div className="h">прошлый — {usd(d.prev_month.usd)}</div>
+          {/* Две крупные цифры — всё, что нужно знать про счёт: сколько на нём и
+              до какого числа хватит. Графики и разбивку по моделям убрали: ключ
+              один, модель почти одна, а столбики ничего не добавляли к тексту
+              (решение владельца 16.12.2026) */}
+          <div style={{ display: 'flex', gap: 10 }}>
+            <div style={HERO}>
+              <div className="muted" style={{ fontSize: 13 }}>На счёте</div>
+              <div style={{ ...BIG, ...(b?.low ? { color: 'var(--bad)' } : {}) }}>{b ? usd(b.remaining_usd) : '—'}</div>
+              <div className="muted2" style={{ fontSize: 13 }}>{d.budget ? `из ${usd(d.budget.topup_usd)} с ${dm(d.budget.topup_at)}` : 'впишите ниже'}</div>
             </div>
-            <div>
-              <div className="l">Вчера</div>
-              <div className="n">{usd(d.yesterday_usd)}</div>
-              <div className="h">в среднем {usd(d.avg_daily_usd)} в день</div>
+            <div style={HERO}>
+              <div className="muted" style={{ fontSize: 13 }}>Хватит до</div>
+              <div style={{ ...BIG, ...(b?.low ? { color: 'var(--bad)' } : {}) }}>{untilDate(b)}</div>
+              <div className="muted2" style={{ fontSize: 13 }}>{untilSub(b)}</div>
             </div>
-            <div>
-              <div className="l">Остаток</div>
-              <div className="n" style={b?.low ? { color: 'var(--bad)' } : undefined}>{b ? usd(b.remaining_usd) : '—'}</div>
-              <div className="h" style={b?.low ? { color: 'var(--bad)' } : undefined}>{leftText(b)}</div>
-            </div>
-            <div>
-              <div className="l">С пополнения</div>
-              <div className="n">{b ? usd(b.spent_since_usd) : '—'}</div>
-              <div className="h">{d.budget ? `с ${dm(d.budget.topup_at)}, порог ${usd(d.budget.threshold_usd)}` : 'пополнение не вписано'}</div>
-            </div>
+          </div>
+          <div className="row" style={{ justifyContent: 'space-between', marginTop: 12, flexWrap: 'wrap', gap: 6 }}>
+            <span className="muted">в день <b style={NUM}>{usd(d.avg_daily_usd)}</b></span>
+            <span className="muted">за месяц <b style={NUM}>{usd(d.month.usd)}</b></span>
+            <span className="muted">вчера <b style={NUM}>{usd(d.yesterday_usd)}</b></span>
           </div>
           {b?.clamped && (
             <div className="muted2" style={{ color: 'var(--warn)', marginTop: 6 }}>
               Пополнение старше истории Anthropic (год, не раньше 2026) — расход посчитан не весь. Впишите свежее.
             </div>
           )}
-          <Bars days={d.days.slice(-30)} />
-          <Split title="По моделям, этот месяц" rows={d.month.by_model} />
-          <Split title="По ключам API, этот месяц" rows={d.month.by_key} />
-          <div className="muted2" style={{ marginTop: 8 }}>Anthropic отдаёт расход с задержкой до суток — «вчера» утром бывает неполным.</div>
         </>
       )}
 
       {form && (
         <div style={{ marginTop: 12 }}>
           <div className="muted2" style={{ marginBottom: 6 }}>
-            Пополнение — сколько стало на счёте после него (страница Billing в Console). Мало — push на телефон раз в сутки.
+            Пополнили — впишите, сколько стало на счёте (страница Billing в Console). Мало — push на телефон.
           </div>
           {/* Подписи над полями: подсказка внутри поля пропадает, как только в нём
               число, и на телефоне было не понять, что куда (16.12.2026) */}
