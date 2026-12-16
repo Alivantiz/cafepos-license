@@ -1,13 +1,14 @@
-// Список клиентов. В строке — живое: выручка за неделю, тренд, когда последняя
-// продажа, срок. На телефоне — строки-карточки (таблица из семи колонок
-// обрезала выручку до «1,7 мл», остальное уезжало за край), на компьютере —
-// таблица. Пробные — не отдельная вкладка, а фильтр «Пробные».
+// Список клиентов. В строке — живое: выручка за неделю, тренд, срок. На
+// телефоне — строки с плашкой-буквой (таблица из семи колонок обрезала
+// выручку до «1,7 мл», остальное уезжало за край), на компьютере — таблица.
+// Пробные — не отдельная вкладка, а фильтр «Пробные». Новая лицензия — «+»
+// у заголовка экрана (App).
 import { useMemo, useState } from 'react'
 import { daysLeft, daysAgo, fmtDate, money, agoText, isLive, useApi, plural } from '../api'
-import { Tag, Spark, calendar, Modal, Icon, SearchBox, tail, telHref } from '../ui'
+import { Tag, Spark, calendar, Modal, Icon, SearchBox, tail } from '../ui'
 import Cloud from './Cloud'
 import { groupByPoint, searchText } from '../points'
-import { trialState, TRIAL_ORDER, BIZ } from './Trials'
+import { trialState, TRIAL_ORDER } from './Trials'
 
 const status = (c, short) => {
   if (c.kind === 'trial') return { tone: 'warn', text: 'проба' }
@@ -24,9 +25,9 @@ const status = (c, short) => {
 const FILTERS = [
   { id: 'all', label: 'Все', test: () => true },
   { id: 'live', label: 'Платят', test: (c) => isLive(c) },
-  { id: 'trial', label: 'Пробные', tone: 'ok', test: (c) => c.kind === 'trial' },
-  { id: 'expiring', label: 'Истекают', tone: 'warn', test: (c) => { const d = daysLeft(c.expires_at); return isLive(c) && d !== null && d <= 14 } },
-  { id: 'silent', label: 'Молчат', tone: 'bad', test: (c) => isLive(c) && c.telemetry && (daysAgo(c.last_sale_at) ?? 99) >= 3 },
+  { id: 'trial', label: 'Пробные', test: (c) => c.kind === 'trial' },
+  { id: 'expiring', label: 'Истекают', test: (c) => { const d = daysLeft(c.expires_at); return isLive(c) && d !== null && d <= 14 } },
+  { id: 'silent', label: 'Молчат', test: (c) => isLive(c) && c.telemetry && (daysAgo(c.last_sale_at) ?? 99) >= 3 },
   { id: 'hidden', label: 'Скрытые', test: (c) => !!c.hidden },
 ]
 
@@ -41,15 +42,22 @@ function CloudHealth() {
   if (!bad) return null
   return (
     <>
-      <button className="card linkline" style={{ borderColor: 'var(--bad)', marginBottom: 10, textAlign: 'left', width: '100%' }}
-        onClick={() => setOpen(true)}>
-        <b style={{ color: 'var(--bad)' }}>Облако лицензий не в порядке.</b>{' '}
-        {data.error ? data.error : <>
-          {data.signing_key === 'missing' && <>нет ключа подписи (LICENSE_PRIVATE_KEY) — активация выдаст файл,
-            который касса не примет. </>}
-          {data.table_licenses === 'no_table' && <>функция не видит таблицу лицензий. </>}
-        </>}
-      </button>
+      <div className="list" style={{ marginBottom: 14 }}>
+        <button className="lr" onClick={() => setOpen(true)}>
+          <span className="tile red">{Icon.alert}</span>
+          <div className="body">
+            <div className="t">Облако лицензий не в порядке</div>
+            <div className="m wrap">
+              {data.error ? data.error : <>
+                {data.signing_key === 'missing' && <>нет ключа подписи (LICENSE_PRIVATE_KEY) — активация выдаст файл,
+                  который касса не примет. </>}
+                {data.table_licenses === 'no_table' && <>функция не видит таблицу лицензий. </>}
+              </>}
+            </div>
+          </div>
+          <span className="chev">{Icon.chevRight}</span>
+        </button>
+      </div>
       {open && <Modal title="Облачные функции" onClose={() => setOpen(false)}><Cloud /></Modal>}
     </>
   )
@@ -60,7 +68,7 @@ function CloudHealth() {
  * openSubject — карточка открыта справа (компьютер): строка подсвечена, а
  * таблица ужимается до четырёх колонок.
  */
-export default function Clients({ data, onOpen, onIssue, onIssueFor, cities, filter, setFilter, openSubject, narrow }) {
+export default function Clients({ data, onOpen, cities, filter, setFilter, openSubject, narrow }) {
   const [q, setQ] = useState('')
   const [city, setCity] = useState('')
   const [sort, setSort] = useState({ col: 'revenue7', dir: 'desc' })
@@ -115,39 +123,40 @@ export default function Clients({ data, onOpen, onIssue, onIssueFor, cities, fil
   return (
     <>
       <CloudHealth />
-      <div className="row" style={{ gap: 8, flexWrap: 'nowrap', marginBottom: 10 }}>
-        <SearchBox value={q} onChange={setQ} placeholder="Имя, телефон, код компьютера" />
-        {!narrow && <button className="pill pri" style={{ minHeight: 44 }} onClick={onIssue}>{Icon.plus}Лицензия</button>}
+      <div className="tools">
+        <SearchBox value={q} onChange={setQ} placeholder="Имя, телефон, код" />
       </div>
-      <div className="chips" style={{ marginBottom: 12 }}>
+      <div className="chips">
         {FILTERS.filter(f => f.id !== 'hidden' || counts.hidden > 0 || filter === 'hidden').map(f => (
-          <button key={f.id} className={'chip ' + (f.tone || '') + (filter === f.id ? ' on' : '')}
+          <button key={f.id} className={'chip' + (filter === f.id ? ' on' : '')}
             onClick={() => setFilter(f.id)}>{f.label} <span className="n">{counts[f.id]}</span></button>
         ))}
         {(cities || []).length > 0 && (
           <label className={'chip' + (city ? ' on' : '')}>
             <select value={city} onChange={e => setCity(e.target.value)} aria-label="Город">
-              <option value="">Все города</option>
+              <option value="">Город</option>
               {cities.map(x => <option key={x} value={x}>{x}</option>)}
             </select>
+            {Icon.chevDown}
           </label>
         )}
       </div>
 
       {narrow ? (
-        <div className="list">
-          {rows.map(c => c.kind === 'trial' ? <TrialRow key={c.subject} c={c} onOpen={onOpen} onIssueFor={onIssueFor} />
+        <div className="list" style={{ marginTop: 16 }}>
+          {rows.map(c => c.kind === 'trial' ? <TrialRow key={c.subject} c={c} onOpen={onOpen} />
             : c.kind === 'point' ? (
               <div key={c.subject}>
                 <ClientRow c={c} onOpen={() => toggle(c.subject)}
-                  sub={<>{open.has(c.subject) ? '▾' : '▸'} точка · {c.members.length} {plural(c.members.length, ['касса', 'кассы', 'касс'])}</>} />
+                  sub={<>{c.city ? c.city + ' · ' : ''}{c.members.length} {plural(c.members.length, ['касса', 'кассы', 'касс'])}{' '}
+                    <span className="chev" style={{ display: 'inline-flex', verticalAlign: -3, transform: open.has(c.subject) ? 'rotate(180deg)' : undefined }}>{Icon.chevDown}</span></>} />
                 {open.has(c.subject) && c.members.map(m => <ClientRow key={m.subject} c={m} onOpen={onOpen} nested />)}
               </div>
             ) : <ClientRow key={c.subject} c={c} onOpen={onOpen} />)}
           {!rows.length && <div className="empty">Никого не нашлось</div>}
         </div>
       ) : (
-        <div className="card" style={{ padding: '14px 4px 4px' }}>
+        <div className="card" style={{ padding: '14px 4px 4px', marginTop: 16 }}>
           <div className="tablewrap">
             <table>
               <thead>
@@ -172,8 +181,6 @@ export default function Clients({ data, onOpen, onIssue, onIssueFor, cities, fil
           {!rows.length && <div className="empty">Никого не нашлось</div>}
         </div>
       )}
-      {/* «+ Лицензия» на телефоне — под пальцем, а не кнопкой в ряду фильтров. */}
-      {narrow && <button className="fab" onClick={onIssue}>{Icon.plus}Лицензия</button>}
     </>
   )
 }
@@ -186,66 +193,68 @@ const Trend = ({ c }) => {
     : <span style={{ color: g >= 0 ? 'var(--ok)' : 'var(--bad)' }}>{g >= 0 ? '▲' : '▼'}{Math.abs(g)}%</span>
 }
 
-// Строка клиента на телефоне: имя и выручка, ниже срок, телефон, тренд и
-// последняя продажа.
+// Плашка-буква: первая буква названия в кавычках («Арман» → А) — по ней
+// глаз находит заведение быстрее, чем по слову «Кофейня» у половины списка.
+const letter = (name) => {
+  const m = String(name || '').match(/«\s*([^»\s])/)
+  const ch = m ? m[1] : String(name || '').trim()[0]
+  return ch ? ch.toUpperCase() : '…'
+}
+const ArrowPct = ({ g }) => <>{g >= 0 ? Icon.up : Icon.down}{Math.abs(g)}%</>
+
+// Строка клиента на телефоне: имя и выручка за неделю, ниже город и срок,
+// справа тренд. Цвет — только там, где нужно действие: срок на исходе,
+// истекла, молчит.
 function ClientRow({ c, onOpen, sub, nested }) {
   const s = status(c, true)
   const stale = (daysAgo(c.last_sale_at) ?? 99) >= 3
+  const g = grow(c)
+  const tone = s.tone === 'bad' ? 't-red' : s.tone === 'warn' ? 't-amber' : ''
+  const name = c.customer || c.shop || c.machine_id || c.subject
   return (
-    <button className="lr col" onClick={() => onOpen(c)} style={nested ? { paddingLeft: 28 } : undefined}>
-      <div className="line">
-        <div className="body"><div className="t" style={nested ? { fontWeight: 500 } : undefined}>
-          {c.customer || c.shop || c.machine_id || c.subject}</div></div>
-        <div className="v">{c.telemetry ? money(c.revenue7) : '—'}</div>
-      </div>
-      <div className="line" style={{ marginTop: 5 }}>
-        <span className={'why ' + s.tone}>{s.text}</span>
-        <span className="m" style={{ margin: 0, flex: 1, minWidth: 0 }}>
-          {/* Телефон прямо в строке: номер должен быть виден, не спрятан вглубь. */}
-          {sub ?? (nested ? '' : c.contact || (c.machine_id ? '' : 'не активирована'))}
-        </span>
-        <span className="m" style={{ margin: 0, flex: '0 0 auto' }}>
-          {!c.telemetry ? 'нет данных'
-            : stale
-              ? <span style={{ color: 'var(--bad)' }}>{c.last_sale_at ? `${daysAgo(c.last_sale_at)} дн без продаж` : 'продаж не было'}</span>
-              : <><Trend c={c} />{grow(c) !== null ? ' · ' : ''}{agoText(c.last_sale_at)}</>}
-        </span>
+    <button className={'lr' + (nested ? ' nested' : '')} onClick={() => onOpen(c)}>
+      {!nested && <span className="tile mono" aria-hidden="true">{letter(name)}</span>}
+      <div className="body">
+        <div className="ln"><div className="t">{name}</div><div className="v">{c.telemetry ? money(c.revenue7) : '—'}</div></div>
+        <div className="ln">
+          <div className="m">{sub ?? <>{!nested && c.city ? c.city + ' · ' : ''}<span className={tone}>{s.text}</span>
+            {!c.machine_id && !nested ? ' · не активирована' : ''}</>}</div>
+          <div className={'c' + (c.telemetry && stale ? ' t-red' : '')}>
+            {!c.telemetry ? 'нет данных'
+              : stale ? (c.last_sale_at ? `молчит ${daysAgo(c.last_sale_at)} дн` : 'продаж не было')
+                : g !== null ? <ArrowPct g={g} /> : agoText(c.last_sale_at)}
+          </div>
+        </div>
       </div>
     </button>
   )
 }
 
-// Пробная установка: главный признак «готов платить» — чеки за неделю —
-// крупно, а звонок и выпуск лицензии прямо в строке.
-function TrialRow({ c, onOpen, onIssueFor }) {
+// Пробная установка: главный признак «готов платить» — чеки за неделю.
+// Кнопок в строке нет: звонок и выпуск лицензии — в карточке. Справа зелёное
+// «торгует», если касса уже продаёт.
+function TrialRow({ c, onOpen }) {
   const s = trialState(c)
-  const hot = (c.receipts7 || 0) > 0
+  const n = c.receipts7 || 0
+  const hot = n > 0
+  // Название — из заявки на активацию: по хвосту кода не вспомнить, с кем говорил.
+  const name = c.shop || `Без названия ${tail(c.machine_id)}`
+  const left = s.key === 'hot' || s.key === 'live'
+    ? (s.left != null ? <span className={s.left <= 3 ? 't-amber' : ''}>ещё {s.left} дн</span> : null)
+    : s.key === 'lapsed' ? <span className="t-red">истекла, открывают</span>
+      : s.key === 'dead' ? 'истекла' : s.key === 'quiet' ? `молчит ${s.seenAgo} дн` : null
   return (
-    <div className="lr col">
-      <button className="lr-tap" onClick={() => onOpen(c)}>
-        <div className="line">
-          <div className="body">
-            {/* Название — из заявки на активацию: по хвосту кода не вспомнить, с кем говорил. */}
-            <div className="t">{c.shop || `Без названия ${tail(c.machine_id)}`}</div>
-            <div className="m">{[BIZ[c.business_type] || c.business_type, c.shop ? tail(c.machine_id) : null,
-              c.started_at ? 'с ' + fmtDate(c.started_at).slice(0, 5) : null, s.key === 'quiet' || s.key === 'dead' ? null : 'на связи ' + agoText(c.last_seen_at)]
-              .filter(Boolean).join(' · ')}</div>
-          </div>
-          {s.label && <span className={'why ' + (s.tone || 'mut')}>{s.label}</span>}
+    <button className="lr" onClick={() => onOpen(c)}>
+      <span className="tile mono" aria-hidden="true">{c.shop ? letter(c.shop) : '…'}</span>
+      <div className="body">
+        <div className="ln"><div className="t">{name}</div><div className="v">{hot && <span className="t-green">торгует</span>}</div></div>
+        <div className="m">
+          {!c.telemetry ? 'проба · нет данных'
+            : hot ? <b>{n} {plural(n, ['чек', 'чека', 'чеков'])}</b> : `проба · ${n} ${plural(n, ['чек', 'чека', 'чеков'])}`}
+          {left && <> · {left}</>}
         </div>
-        <div style={{ marginTop: 8 }}>
-          {c.telemetry
-            ? <><span style={{ fontSize: 20, fontWeight: 650, color: hot ? 'var(--ok)' : undefined }}>
-                {c.receipts7 || 0} {plural(c.receipts7 || 0, ['чек', 'чека', 'чеков'])}</span>{' '}
-                <span className="muted">за 7 дней · {money(c.revenue7 || 0)}</span></>
-            : <span className="muted">данных о продажах нет</span>}
-        </div>
-      </button>
-      <div className="acts">
-        {c.contact && <a className="pill" href={telHref(c.contact)}>{Icon.phone}Позвонить</a>}
-        <button className={'pill grow' + (hot ? ' pri' : '')} onClick={() => onIssueFor(c)}>Выпустить лицензию</button>
       </div>
-    </div>
+    </button>
   )
 }
 

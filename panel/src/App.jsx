@@ -380,8 +380,7 @@ function Panel() {
             <div>
               <Clients data={cleanData} onOpen={open} cities={cities} narrow={narrow}
                 filter={clientsFilter} setFilter={setClientsFilter}
-                openSubject={card ? current.subject : null}
-                onIssueFor={issueFor} />
+                openSubject={card ? current.subject : null} />
             </div>
             {card && <div className="pane">{card}</div>}
           </div>

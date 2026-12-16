@@ -223,6 +223,7 @@ button.lr:active, .lr-tap:active { background: var(--pressed); }
 .lr .r { text-align: right; flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-end; }
 .lr .v { font-weight: 600; font-size: 17px; letter-spacing: -.012em; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .lr .c { font-size: 15px; color: var(--label-2); margin-top: 2px; white-space: nowrap; font-variant-numeric: tabular-nums; display: flex; align-items: center; gap: 2px; }
+.lr .c svg { width: 13px; height: 13px; stroke-width: 2.6; color: var(--label-2); }
 .lr .x { font-size: 15px; color: var(--label-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .lr .val { flex: 1; min-width: 0; text-align: right; color: var(--label-2); font-size: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .lr .acts { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; align-items: center; }

@@ -3,7 +3,7 @@
 // ровно то, ради чего заявки и делались.
 import { useState, useEffect } from 'react'
 import { api, useApi, fmtDate, hhmm, daysAgo } from '../api'
-import { Modal, toast, confirmDialog, Icon, tail, telHref } from '../ui'
+import { Modal, toast, confirmDialog, Icon, tail, telHref, cap, TopSlot } from '../ui'
 import { BIZ } from './Trials'
 import LicenseForm from './LicenseForm'
 
@@ -11,13 +11,6 @@ import LicenseForm from './LicenseForm'
 export const pendingCount = (rows) =>
   (rows || []).filter(r => r.status !== 'rejected' && !r.license_id).length
 export const isWaiting = (r) => r.status !== 'rejected' && !r.license_id
-
-/** «сегодня 07:12» / «вчера 18:40» / «12.12.2026» — когда пришла заявка. */
-export const whenText = (s) => {
-  if (!s) return ''
-  const d = daysAgo(s)
-  return d === 0 ? `сегодня ${hhmm(s)}` : d === 1 ? `вчера ${hhmm(s)}` : fmtDate(s)
-}
 
 /** Коротко для строки: «09:12» сегодня, «вчера», дальше — «12.12». */
 export const whenShort = (s) => {
@@ -46,65 +39,93 @@ export default function Requests({ onApproved, onReload }) {
     catch (e) { toast.err(e.message) } finally { setBusy(null) }
   }
 
-  if (error) return <div className="card" style={{ borderColor: 'var(--bad)' }}>{error}</div>
+  if (error) return <div className="card" style={{ color: 'var(--red)' }}>{error}</div>
   if (loading && !data) return <div className="empty">Загрузка…</div>
-  if (!rows.length) return <div className="empty">Заявок нет</div>
 
   // Ждущие решения отдельно от истории: иначе через год это стена из двух сотен
-  // карточек, среди которых надо найти одну новую.
+  // карточек, среди которых надо найти одну новую. История — строкой «›» внизу,
+  // открывается отдельным экраном.
   const waiting = rows.filter(isWaiting)
   const history = rows.filter(r => !waiting.includes(r))
-  const shown = tab === 'waiting' ? waiting : history
+
+  // Полный код компьютера строку не украшает: хвоста хватает отличить,
+  // полный копируется нажатием.
+  const code = (r) => (
+    <button className="codebtn" title="Скопировать код компьютера" onClick={() => {
+      navigator.clipboard?.writeText(r.machine_id); toast.ok('Код компьютера скопирован')
+    }}>{tail(r.machine_id, 6)}</button>
+  )
+  const meta = (r) => [cap(BIZ[r.business_type] || r.business_type), r.app_version].filter(Boolean)
+    .map((x, i) => <span key={i}>{x} · </span>)
+
+  if (tab === 'history') {
+    return (
+      <>
+        <TopSlot>
+          <button className="topback" onClick={() => setTab('waiting')}>{Icon.back}Заявки</button>
+          <span className="toptitle">История · {history.length}</span>
+        </TopSlot>
+        {!history.length ? <div className="empty">История пуста</div> : (
+          <div className="list sect">
+            {history.map(r => (
+              <div className="lr" key={r.machine_id}>
+                <span className={'tile ' + (r.status === 'rejected' ? 'gray' : 'green')}>{r.status === 'rejected' ? Icon.x : Icon.check}</span>
+                <div className="body">
+                  <div className="ln"><div className="t">{r.shop || 'Без названия'}</div><div className="x">{whenShort(r.created_at)}</div></div>
+                  <div className="m">{meta(r)}{code(r)}</div>
+                  <div className="marks">{r.status === 'rejected' ? <span className="mark red">отклонена</span>
+                    : <span className="mark green">одобрена{r.license_id ? ' · ' + r.license_id : ''}</span>}</div>
+                </div>
+                {r.contact && <a className="ib sm" href={telHref(r.contact)} aria-label={'Позвонить ' + r.contact} title={r.contact}>{Icon.phone}</a>}
+              </div>
+            ))}
+          </div>
+        )}
+      </>
+    )
+  }
 
   return (
     <>
-      <div className="chips" style={{ marginBottom: 12 }}>
-        <button className={'chip' + (tab === 'waiting' ? ' on' : '')} onClick={() => setTab('waiting')}>
-          Ждут <span className="n">{waiting.length}</span></button>
-        <button className={'chip' + (tab === 'history' ? ' on' : '')} onClick={() => setTab('history')}>
-          История <span className="n">{history.length}</span></button>
-      </div>
-      {!shown.length && <div className="empty">
-        {tab === 'waiting' ? 'Все заявки разобраны' : 'История пуста'}</div>}
-      <div className="grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))' }}>
-        {shown.map(r => {
-          const wait = isWaiting(r)
-          return (
-            <div className="card" key={r.machine_id} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <div className="row" style={{ flexWrap: 'nowrap', alignItems: 'flex-start' }}>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: 16, fontWeight: 650 }}>{r.shop || 'Без названия'}</div>
-                  <div className="muted2" style={{ marginTop: 2 }}>
-                    {[BIZ[r.business_type] || r.business_type, r.app_version].filter(Boolean).join(' · ')}
-                    {' · код '}
-                    {/* Полный код компьютера строку не украшает: хвоста хватает
-                        отличить, полный копируется нажатием. */}
-                    <button className="codebtn" title="Скопировать код компьютера" onClick={() => {
-                      navigator.clipboard?.writeText(r.machine_id); toast.ok('Код компьютера скопирован')
-                    }}>{tail(r.machine_id, 6)}</button>
-                  </div>
+      <section className="sect">
+        <h2 className="sect-h">Ждут <span className="cnt">{waiting.length}</span></h2>
+        {!waiting.length ? (
+          <div className="list"><div className="lr">
+            <span className="tile green">{Icon.check}</span>
+            <div className="body"><div className="t">Все заявки разобраны</div></div>
+          </div></div>
+        ) : (
+          <div className="list">
+            {waiting.map(r => (
+              <div className="lr stack" key={r.machine_id}>
+                <span className="tile accent">{Icon.inbox}</span>
+                <div className="body">
+                  <div className="ln"><div className="t">{r.shop || 'Без названия'}</div><div className="x">{whenShort(r.created_at)}</div></div>
+                  <div className="m">{meta(r)}{code(r)}</div>
                 </div>
-                <span className="muted2" style={{ whiteSpace: 'nowrap' }}>{whenText(r.created_at)}</span>
+                <div className="acts">
+                  <button className="pill pri" onClick={() => setApprove(r)}>Одобрить</button>
+                  <button className="pill" disabled={busy === r.machine_id} onClick={() => reject(r)}>Отклонить</button>
+                  {/* Перед одобрением часто хочется позвонить: телефон — кнопкой,
+                      а не текстом, который надо переписывать в звонилку. */}
+                  {r.contact && <a className="ib sm push" href={telHref(r.contact)} aria-label={'Позвонить ' + r.contact} title={r.contact}>{Icon.phone}</a>}
+                </div>
               </div>
-              {!wait && (
-                <div>{r.status === 'rejected' ? <span className="why bad">отклонена</span>
-                  : <span className="why ok">одобрена{r.license_id ? ' · ' + r.license_id : ''}</span>}</div>
-              )}
-              {/* Перед одобрением часто хочется позвонить: телефон — кнопкой,
-                  а не текстом, который надо переписывать в звонилку. */}
-              {r.contact
-                ? <a className="pill" style={{ alignSelf: 'flex-start' }} href={telHref(r.contact)}>{Icon.phone}Позвонить · {r.contact}</a>
-                : <span className="muted2">телефон не указан</span>}
-              {wait && (
-                <div className="row" style={{ flexWrap: 'nowrap' }}>
-                  <button className="pill pri grow big" onClick={() => setApprove(r)}>Одобрить</button>
-                  <button className="pill big" disabled={busy === r.machine_id} onClick={() => reject(r)}>Отклонить</button>
-                </div>
-              )}
-            </div>
-          )
-        })}
-      </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className="sect">
+        <div className="list">
+          <button className="lr" onClick={() => setTab('history')}>
+            <span className="tile gray">{Icon.clock}</span>
+            <div className="t" style={{ flex: 1 }}>История</div>
+            <div className="val" style={{ flex: 'none' }}>{history.length}</div>
+            <span className="chev">{Icon.chevRight}</span>
+          </button>
+        </div>
+      </section>
       {approve && <ApproveModal r={approve} onClose={() => setApprove(null)}
         onDone={() => { setApprove(null); reload(); onApproved() }} />}
     </>

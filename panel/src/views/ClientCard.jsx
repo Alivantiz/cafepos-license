@@ -337,12 +337,12 @@ export default function ClientCard({ c, kaspiPhone, cities, onBack, onChanged, o
           )}
 
           {/* Журнал и команды кассе нужны во время аварии, а не каждый день:
-              свёрнуты, но раскрыты сами, когда касса кричит SOS или ответ на
-              запрос ещё в пути. */}
+              свёрнуты, но раскрыты сами, пока ответ на запрос ещё в пути. При
+              SOS сюда ведёт строка сбоя наверху карточки. */}
           {!trial && c.id && (
             <Fold icon={Icon.wrench} title="Обслуживание" foldRef={service}
               val={cmdPending || logPending ? 'ждёт кассу' : ''}
-              open={sos || !!logPending || !!cmdPending}>
+              open={!!logPending || !!cmdPending}>
               <LogRequest c={c} onDone={onChanged} missingCols={missingCols} />
               <CmdPanel c={c} onDone={onChanged} missingCols={missingCols} />
               <PinResetCode c={c} />
