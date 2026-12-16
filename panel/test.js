@@ -1836,9 +1836,10 @@ async function testSummaryReasons() {
   }
   const calm = renderToString(React.createElement(Summary, { data, onOpen() {}, onFilter() {} }))
   assert.ok(!/null|undefined|NaN/.test(calm.replace(/<[^>]+>/g, ' ')), 'в тексте сводки нет «null»/«NaN»')
-  assert.ok(!calm.includes('Требует действия'), 'дел нет — блока «Требует действия» нет')
+  assert.ok(!calm.includes('Требуют внимания'), 'дел нет — блока «Требуют внимания» нет')
   assert.ok(calm.includes('сбоев нет'), 'вместо него — одна спокойная строка')
-  assert.ok(calm.includes('Молчат 3+ дня') && calm.includes('Получено за 30 дней'), 'обзор всегда развёрнут')
+  assert.ok(calm.includes('Молчат') && calm.includes('3+ дня без продаж') && calm.includes('Деньги за 30 дней') && calm.includes('Получено'),
+    'обзор всегда развёрнут')
   assert.ok(!/wa\.me|WhatsApp|tel:/.test(calm), 'звонков и WhatsApp в сводке нет')
 
   // «Я оплатил» — в «Требует действия», даже у отложенного клиента; кнопка
@@ -1849,12 +1850,12 @@ async function testSummaryReasons() {
     telemetry: true, last_sale_at: null, paid_claim_at: paidAt, snoozed_until: '2999-01-01' }
   const withPaid = renderToString(React.createElement(Summary, { onOpen() {}, onFilter() {},
     data: { ...data, licenses: [...data.licenses, paid] } }))
-  assert.ok(withPaid.includes('Требует действия'), 'есть дело — есть блок')
-  assert.ok(withPaid.includes('Айгерим') && withPaid.includes('проверьте Kaspi'), 'оплативший — в «Требует действия»')
-  assert.ok(withPaid.includes('2 мин назад'), 'сколько минут назад нажал')
-  const to = new Date(exp.getTime() + 30 * 86400000).toLocaleDateString('ru-RU')
-  assert.ok(withPaid.includes('Продлить до ' + to), 'срок — от конца текущего: ' + to)
-  assert.ok(/30 дней · 8\s000 ₸/.test(withPaid) && !/24\s000/.test(withPaid), 'сумма — цена клиента как есть, без умножения')
+  assert.ok(withPaid.includes('Требуют внимания'), 'есть дело — есть блок')
+  assert.ok(withPaid.includes('Айгерим') && withPaid.includes('Оплатил'), 'оплативший — в «Требуют внимания»')
+  // Когда нажал «Я оплатил» — в карточке клиента («Оплатил · сегодня 09:40»), см. тест карточки
+  // Срок продления (от конца текущего) — в листе продления, он проверен в тесте карточки
+  assert.ok(withPaid.includes('>Продлить<'), 'у оплатившего — кнопка «Продлить»')
+  assert.ok(/Оплатил <b>8\s000 ₸/.test(withPaid) && !/24\s000/.test(withPaid), 'сумма — цена клиента как есть, без умножения')
   assert.strictEqual(paidCount([...data.licenses, paid]), 1, 'счётчик «оплатили» на вкладке')
   assert.strictEqual(paidCount([{ ...paid, renewals: [{ created_at: new Date().toISOString() }] }]), 0,
     'продлили после нажатия — счётчик гаснет')
@@ -1866,7 +1867,7 @@ async function testSummaryReasons() {
   const withSos = renderToString(React.createElement(Summary, { onOpen() {}, onFilter() {},
     data: { ...data, licenses: [...data.licenses, sos, { ...sos, subject: 'E', id: 'E', customer: 'Вылечилась',
       last_seen_at: new Date().toISOString() }] } }))
-  assert.ok(withSos.includes('Касса не работает') && withSos.includes('Сауна «Жар»'), 'лежащая касса — в делах')
+  assert.ok(withSos.includes('Сбой ·') && withSos.includes('Сауна «Жар»'), 'лежащая касса — в делах')
   assert.ok(!withSos.includes('Вылечилась'), 'вышедшая на связь после SOS — нет')
   console.log('сводка: OK')
 }
@@ -2123,9 +2124,9 @@ async function testClientCardRender() {
     onBack() {}, onChanged() {}, kaspiPhone: '', cities: [], missingCols: [],
   }))
   const stillBad = withSos(new Date(Date.now() - 5 * 3600000).toISOString())
-  assert.ok(stillBad.includes('Касса сообщала о проблеме'), 'связи после SOS не было — кричим')
+  assert.ok(stillBad.includes('Сбой ·') && stillBad.includes('tile red'), 'связи после SOS не было — кричим')
   const recovered = withSos(new Date(Date.now() - 60000).toISOString())
-  assert.ok(recovered.includes('с тех пор вышла на связь'), 'вылечилась — говорим спокойно')
+  assert.ok(recovered.includes('с тех пор на связи'), 'вылечилась — говорим спокойно')
 
   // Управление кассой: отправленная команда видна со статусом, выполненная —
   // с результатом. Красный про отсутствующие колонки — той же честности, что
@@ -2150,20 +2151,20 @@ async function testClientCardRender() {
     ...base, missingCols: ['cmd', 'cmd_requested_at'], c,
   }))
   assert.ok(noCols.includes('нет колонок под команды'), 'нет колонок — сказано прямо')
-  assert.ok(!/var\(--bad\)[^]{0,80}сообщала/.test(recovered), 'и не красным')
+  assert.ok(!recovered.includes('tile red'), 'и не красным')
 
   // «Я оплатил» с кассы: пометка со временем и кнопкой продления. После
   // продления (запись в истории позже нажатия) и без колонки — пометки нет.
   const paidAt = new Date(Date.now() - 4 * 60000).toISOString()
   const hm = new Date(paidAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
   const paid = renderToString(React.createElement(ClientCard, { ...base, missingCols: [], c: { ...c, paid_claim_at: paidAt } }))
-  assert.ok(paid.includes(`в ${hm} нажал «Я оплатил» — проверьте Kaspi и продлите`), 'пометка «оплатил» со временем нажатия')
+  assert.ok(paid.includes('>Оплатил<') && paid.includes(`сегодня ${hm}`), 'пометка «оплатил» со временем нажатия')
   assert.strictEqual((paid.match(/>Продлить</g) || []).length, 1, 'кнопка «Продлить» одна — в пометке второй нет')
   const renewedAfter = renderToString(React.createElement(ClientCard, { ...base, missingCols: [],
     c: { ...c, paid_claim_at: paidAt, renewals: [{ created_at: new Date().toISOString(), days: 30 }] } }))
-  assert.ok(!renewedAfter.includes('проверьте Kaspi'), 'продлили после нажатия — пометки нет')
+  assert.ok(!renewedAfter.includes('>Оплатил<'), 'продлили после нажатия — пометки нет')
   const noColumn = renderToString(React.createElement(ClientCard, { ...base, missingCols: ['paid_claim_at'], c }))
-  assert.ok(!noColumn.includes('проверьте Kaspi'), 'колонки нет — карточка рисуется без пометки')
+  assert.ok(!noColumn.includes('>Оплатил<'), 'колонки нет — карточка рисуется без пометки')
 
   // Шапка карточки: «Продлить» и звонок под именем, WhatsApp у клиентов нет;
   // «Отозвать» — только в «⋯», на виду его нет; журнал — в «Обслуживании».
@@ -2171,8 +2172,8 @@ async function testClientCardRender() {
   assert.ok(head.includes('href="tel:+77015551234"'), 'звонок — ссылкой tel:')
   assert.ok(!/wa\.me|WhatsApp/.test(head), 'WhatsApp у клиентов нет')
   assert.ok(!head.includes('Отозвать'), '«Отозвать» не на виду, а в «⋯»')
-  assert.ok(head.includes('Обслуживание кассы'), 'журнал и перезапуск свёрнуты в «Обслуживание кассы»')
-  assert.ok(head.indexOf('>Продлить<') < head.indexOf('Обслуживание кассы'), '«Продлить» — выше обслуживания')
+  assert.ok(head.includes('>Обслуживание<') && head.includes('Журнал кассы'), 'журнал и перезапуск свёрнуты в «Обслуживание»')
+  assert.ok(head.indexOf('>Продлить<') < head.indexOf('>Обслуживание<'), '«Продлить» — выше обслуживания')
 
   // Лист продления: сумма — цена ОДНОГО продления, не умножается; срок — от
   // конца текущего.

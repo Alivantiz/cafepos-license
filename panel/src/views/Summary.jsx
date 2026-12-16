@@ -1,15 +1,15 @@
 // Главная — ответ на вопрос «что ждёт меня прямо сейчас». Сверху блок
 // «Требует действия» — только когда в нём что-то есть: клиент нажал «Я
-// оплатил», пришла заявка, касса не работает. Дел нет — одна тонкая строка,
-// а экран занят обычным обзором: деньги, четыре счётчика, график.
+// оплатил», пришла заявка, касса не работает. Дел нет — одна строка «Всё
+// спокойно», а экран занят обычным обзором: деньги, четыре счётчика, Claude API.
 //
 // Звонков и WhatsApp здесь нет намеренно: сводка — про решения, звонят из
 // карточки клиента.
 import { useState } from 'react'
-import { daysLeft, daysAgo, money, fmtDate, isLive, plural, paidClaim, agoFine, useApi, isPaySos, sosText } from '../api'
-import { Icon } from '../ui'
+import { daysLeft, daysAgo, money, isLive, plural, paidClaim, agoFine, useApi, isPaySos, sosShort } from '../api'
+import { Icon, Tenge, cap } from '../ui'
 import { RenewSheet, PointRenewModal, sosActive } from './ClientCard'
-import { ApproveModal, isWaiting, whenText } from './Requests'
+import { ApproveModal, isWaiting, whenShort } from './Requests'
 import { BIZ } from './Trials'
 import Payments from './Payments'
 import ClaudeUsage from './ClaudeUsage'
@@ -65,123 +65,118 @@ export default function Summary({ data, onOpen, onFilter, onChanged }) {
   // Ноль клиентов: плитки писали «все лицензии живы» — экран выглядел
   // рабочим, хотя данных нет вовсе.
   if (!licenses.length && !trials.length && !requests.length) {
-    return <div className="empty">
-      Клиентов пока нет. Выпустите первую лицензию на вкладке «Клиенты».
-    </div>
+    return <div className="empty">Клиентов пока нет</div>
   }
 
-  // Дата, до которой продлит кнопка в строке: от конца текущего срока.
-  const renewTo = (c) => fmtDate(new Date(Math.max(Date.now(), new Date(c.expires_at || 0).getTime()) + 30 * 86400000))
+  const ago = (s) => agoFine(s).replace(' назад', '')
+  // Счётчик — ссылка на список с тем же фильтром: «Молчат 4» без перехода
+  // значило идти в «Клиенты» и выбирать фильтр руками.
+  const Cell = ({ label, n, tone, sub, onClick }) => (
+    <button className="cell" onClick={onClick}>
+      <div className="cell-l">{label}{Icon.chevRight}</div>
+      <div className={'cell-n' + (n && tone ? ' ' + tone : '')}>{n}</div>
+      <div className="cell-c">{sub}</div>
+    </button>
+  )
 
   return (
     <div className={'sum-grid' + (todo ? ' two' : '')}>
-      {todo > 0 && (
-        <section>
-          <div className="h-sec"><b>Требует действия</b><span className="muted2">{todo}</span></div>
+      {/* Дела — только когда они есть. Каждое дело — строка с действием:
+          продлить оплатившего, одобрить заявку, открыть сломанную кассу. */}
+      {todo > 0 ? (
+        <section className="sect">
+          <h2 className="sect-h">Требуют внимания <span className="cnt">{todo}</span></h2>
           <div className="list">
-            {paid.length > 0 && <div className="grp">Оплатили — проверьте Kaspi <span className="c">{paid.length}</span></div>}
+            {/* Нажал на кассе «Я оплатил»: касса стоит, клиент ждёт. «Продлить»
+                не продлевает в одно касание — открывает лист «проверьте, что
+                деньги пришли в Kaspi». */}
             {paid.map(c => (
-              <div key={c.subject} className="lr col">
-                <div className="line">
-                  <button className="lr-tap" onClick={() => onOpen(c)}>
-                    <div className="t">{c.customer}</div>
-                    <div className="m">нажал «Я оплатил» <b style={{ color: 'var(--fg)' }}>{agoFine(c.paid_claim_at)}</b></div>
-                  </button>
-                  <span className="v" style={{ fontSize: 17 }}>{c.price ? money(c.price) : '— ₸'}</span>
-                </div>
-                {/* Не продление в одно касание: кнопка открывает лист «проверьте,
-                    что деньги пришли». */}
-                <button className="bigbtn" style={{ marginTop: 10 }} onClick={() => setRenew(c)}>
-                  {`Продлить до ${renewTo(c)}`}
-                  <small>{`30 дней${c.price ? ' · ' + money(c.price) : ''}`}</small>
+              <div key={c.subject} className="lr">
+                <span className="tile green">{Icon.cash}</span>
+                <button className="lr-tap" onClick={() => onOpen(c)}>
+                  <div className="t">{c.customer}</div>
+                  <div className="m">Оплатил <b>{c.price ? money(c.price) : '— ₸'}</b></div>
                 </button>
+                <button className="pill pri" onClick={() => setRenew(c)}>Продлить</button>
               </div>
             ))}
-
-            {requests.length > 0 && <div className="grp">Заявки на активацию <span className="c">{requests.length}</span></div>}
             {requests.map(r => (
               <div key={r.machine_id} className="lr">
+                <span className="tile accent">{Icon.inbox}</span>
                 <div className="body">
                   <div className="t">{r.shop || 'Без названия'}</div>
-                  <div className="m">{[BIZ[r.business_type] || r.business_type, whenText(r.created_at)].filter(Boolean).join(' · ')}</div>
+                  <div className="m">{[cap(BIZ[r.business_type] || r.business_type), whenShort(r.created_at)].filter(Boolean).join(' · ')}</div>
                 </div>
-                <button className="pill pri big" onClick={() => setApprove(r)}>Одобрить</button>
+                <button className="pill tint" onClick={() => setApprove(r)}>Одобрить</button>
               </div>
             ))}
-
-            {broken.length > 0 && <div className="grp">Касса не работает <span className="c">{broken.length}</span></div>}
+            {/* Касса сама сообщила о беде за сутки и с тех пор не ожила */}
             {broken.map(c => (
               <button key={c.subject} className="lr" onClick={() => onOpen(c)}>
+                <span className="tile red">{Icon.alert}</span>
                 <div className="body">
                   <div className="t">{c.customer}</div>
-                  <div className="m" style={{ color: 'var(--bad)' }}>
-                    {sosText(c)}{c.last_sos?.grace ? ' · пока работает' : ''} · {agoFine(c.last_sos_at)}
-                  </div>
+                  <div className="m">Сбой · {sosShort(c)}{c.last_sos?.grace ? ' · пока работает' : ''} · {ago(c.last_sos_at)}</div>
                 </div>
                 <span className="chev">{Icon.chevRight}</span>
               </button>
             ))}
           </div>
         </section>
+      ) : (
+        <section className="sect">
+          <div className="list">
+            <div className="lr">
+              <span className="tile green">{Icon.check}</span>
+              <div className="body">
+                <div className="t">Всё спокойно</div>
+                <div className="m">{req.data ? 'оплат, заявок и сбоев нет' : 'оплат и сбоев нет'}</div>
+              </div>
+            </div>
+          </div>
+        </section>
       )}
 
-      <section>
-        {!todo && (
-          <div className="list calm" style={{ marginBottom: 12 }}>
-            <span className="ok-ic">{Icon.check}</span>
-            {req.data ? 'Всё спокойно — оплат, заявок и сбоев нет' : 'Оплат и сбоев нет'}
-          </div>
-        )}
-        <div className="list" style={{ marginBottom: 10 }}>
-          <div className="stats big">
-            <div>
-              <div className="l">Получено за 30 дней</div>
-              <div className="n">{money(income30, true)}</div>
-              <div className="h">по записанным продлениям</div>
+      <div>
+        <section className="sect">
+          <h2 className="sect-h">Деньги за 30 дней</h2>
+          <div className="list cells">
+            {/* Свои деньги, а не чужие: по записанным продлениям */}
+            <div className="cell">
+              <div className="cell-l">Получено</div>
+              <div className="cell-n"><Tenge n={income30} short /></div>
+              <div className="cell-c" />
             </div>
-            <div role="button" tabIndex={0} style={{ cursor: 'pointer' }} onClick={() => setPayments(true)}
-              onKeyDown={e => { if (e.key === 'Enter') setPayments(true) }} aria-label="Платежи по датам">
-              <div className="l">Ожидается за 30 дней ›</div>
-              <div className="n">{money(expected30, true)}</div>
-              <div className="h">{noPrice ? `у ${noPrice} из ${soon.length} не указана цена`
+            <button className="cell" onClick={() => setPayments(true)} aria-label="Платежи по датам">
+              <div className="cell-l">Ожидается{Icon.chevRight}</div>
+              <div className="cell-n"><Tenge n={expected30} short /></div>
+              <div className="cell-c">{noPrice ? `у ${noPrice} нет цены`
                 : `${soon.length} ${plural(soon.length, ['продление', 'продления', 'продлений'])}`}</div>
-            </div>
+            </button>
           </div>
-        </div>
+        </section>
 
-        {/* Счётчик — ссылка на список с тем же фильтром: «Молчат 4» без
-            перехода значило идти в «Клиенты» и выбирать фильтр руками. */}
-        <div className="tiles4" style={{ marginBottom: 10 }}>
-          <button className="tl" onClick={() => onFilter('live')}>
-            <div className="l">Платят</div><div className="n">{live.length}</div>
-            <div className="h">{licenses.length > live.length
-              ? `${licenses.length - live.length} ${plural(licenses.length - live.length, ['неактивный', 'неактивных', 'неактивных'])}`
-              : 'все лицензии живы'}</div>
-          </button>
-          <button className="tl" onClick={() => onFilter('trial')}>
-            <div className="l">На пробе</div><div className="n">{trials.length}</div>
-            <div className="h">{hotTrials.length ? `${hotTrials.length} уже ${plural(hotTrials.length, ['торгует', 'торгуют', 'торгуют'])}` : 'пока никто не торгует'}</div>
-          </button>
-          <button className="tl" onClick={() => onFilter('expiring')}>
-            <div className="l">Истекают за 14 дн</div>
-            <div className="n" style={expiring.length ? { color: 'var(--warn)' } : undefined}>{expiring.length}</div>
-            <div className="h">{expired.length ? `${expired.length} уже ${plural(expired.length, ['истекла', 'истекли', 'истекли'])}`
-              : lost ? `${lost} ${plural(lost, ['потеряна', 'потеряны', 'потеряны'])} давно` : 'просроченных нет'}</div>
-          </button>
-          <button className="tl" onClick={() => onFilter('silent')}>
-            <div className="l">Молчат 3+ дня</div>
-            <div className="n" style={silent.length ? { color: 'var(--bad)' } : undefined}>{silent.length}</div>
-            <div className="h">нет продаж</div>
-          </button>
-        </div>
+        <section className="sect">
+          <h2 className="sect-h">Клиенты</h2>
+          <div className="list cells four">
+            <Cell label="Платят" n={live.length} onClick={() => onFilter('live')}
+              sub={licenses.length > live.length
+                ? `${licenses.length - live.length} ${plural(licenses.length - live.length, ['неактивный', 'неактивных', 'неактивных'])}` : ''} />
+            <Cell label="На пробе" n={trials.length} onClick={() => onFilter('trial')}
+              sub={hotTrials.length ? `${hotTrials.length} ${plural(hotTrials.length, ['торгует', 'торгуют', 'торгуют'])}` : ''} />
+            <Cell label="Истекают" n={expiring.length} tone="amber" onClick={() => onFilter('expiring')}
+              sub={['за 14 дн', expired.length ? `${expired.length} ${plural(expired.length, ['истекла', 'истекли', 'истекли'])}`
+                : lost ? `${lost} давно` : null].filter(Boolean).join(' · ')} />
+            <Cell label="Молчат" n={silent.length} tone="red" onClick={() => onFilter('silent')} sub="3+ дня без продаж" />
+          </div>
+        </section>
 
         {/* Свои расходы: распознавание накладных у всех магазинов живёт на
             счёте вендора у Anthropic. График выручки всех заведений здесь был,
             но владельцу он ничего не давал — на его месте баланс крупными
             цифрами (16.12.2026). Встали ли кассы, видно по плитке «Молчат». */}
         <ClaudeUsage />
-      </section>
-
+      </div>
       {payments && <Payments licenses={licenses} onOpen={onOpen} onClose={() => setPayments(false)} />}
       {renew && (() => {
         // Касса в точке с другими — продление всей точки, как в карточке

@@ -95,9 +95,15 @@ export const SOS_TEXT = {
   clock_tampered: 'неверная дата на компьютере', missing: 'нет лицензии', revoked: 'лицензия отозвана',
   trial_unconfirmed: 'пробный период не подтверждён — нет интернета', server_error: 'не удалось проверить лицензию',
 }
+// То же коротко — для строки списка, где место на одну-две фразы
+export const SOS_SHORT = {
+  invalid: 'лицензия не прошла', machine_mismatch: 'чужой компьютер', clock_tampered: 'неверная дата',
+  missing: 'нет лицензии', revoked: 'лицензия отозвана', trial_unconfirmed: 'нет интернета', server_error: 'ошибка проверки',
+}
 export const sosState = (c) => c?.last_sos?.grace || c?.last_sos?.status || null
 export const isPaySos = (c) => ['expired', 'trial_expired'].includes(sosState(c))
 export const sosText = (c) => SOS_TEXT[sosState(c)] || 'не запускается'
+export const sosShort = (c) => SOS_SHORT[sosState(c)] || 'не запускается'
 
 export function paidClaim(c) {
   const at = c?.paid_claim_at

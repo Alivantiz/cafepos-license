@@ -10,15 +10,12 @@
 // сутки, его шлёт push-notify.
 import { useEffect, useState } from 'react'
 import { api, useApi } from '../api'
-import { toast } from '../ui'
+import { toast, Icon } from '../ui'
 
 export const usd = (n) => (n == null || !Number.isFinite(Number(n)) ? '—' : '$' + Number(n).toFixed(2))
 const dm = (iso) => (iso ? iso.slice(8, 10) + '.' + iso.slice(5, 7) : '')
 
 const MONTHS = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек']
-const HERO = { flex: 1, minWidth: 0, background: 'var(--panel2)', borderRadius: 12, padding: '12px 14px' }
-const BIG = { fontSize: 34, fontWeight: 700, lineHeight: 1.15, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }
-const NUM = { color: 'var(--fg)', fontVariantNumeric: 'tabular-nums' }
 
 /** До какого числа хватит при среднем расходе: «24 янв». now — для тестов. */
 export function untilDate(b, now = Date.now()) {
@@ -76,83 +73,75 @@ export default function ClaudeUsage() {
   const editing = edit || (!!d && !d.budget)
   const b = d?.balance
   const set = (k) => (e) => setForm(f => ({ ...f, [k]: e.target.value }))
+  const low = b?.low ? ' red' : ''
   return (
-    <div className="card" style={{ padding: '12px 14px', marginTop: 10 }}>
-      <div className="row" style={{ marginBottom: 8 }}>
-        <b style={{ fontSize: 15 }}>Claude API</b>
-        <span className="muted2 spacer">{d?.through ? `по ${dm(d.through)}` : ''}</span>
+    <section className="sect">
+      <h2 className="sect-h">Claude API<span className="aside">{d?.through ? `по ${dm(d.through)}` : ''}</span></h2>
+      <div className="list">
+        {q.error && !d && <div className="card" style={{ color: 'var(--red)' }}>{q.error}</div>}
+        {!d && !q.error && <div className="empty">Загрузка…</div>}
+        {d?.error && <div className="card" style={{ color: 'var(--red)' }}>{d.error}</div>}
+
+        {d?.ok && (
+          <>
+            {/* Две крупные цифры — всё, что нужно знать про счёт: сколько на нём и
+                до какого числа хватит. Графики и разбивку по моделям убрали: ключ
+                один, модель почти одна, а столбики ничего не добавляли к тексту
+                (решение владельца 16.12.2026) */}
+            <div className="cells">
+              {/* Правка — тапом по «На счёте», без пояснений: панелью пользуется
+                  только вендор (решение владельца 16.12.2026) */}
+              <button type="button" className="cell" onClick={() => setEdit(e => !e)} aria-expanded={editing}>
+                <div className="cell-l">На счёте<span aria-hidden style={{ display: 'inline-flex', marginLeft: 3, color: editing ? 'var(--accent)' : undefined }}>{Icon.pencil}</span></div>
+                <div className={'cell-n' + low}>{b ? usd(b.remaining_usd) : '—'}</div>
+                <div className="cell-c">{d.budget ? `с ${dm(d.budget.topup_at)}` : '—'}</div>
+              </button>
+              <div className="cell">
+                <div className="cell-l">Хватит до</div>
+                <div className={'cell-n' + low}>{untilDate(b)}</div>
+                <div className="cell-c">{untilSub(b)}</div>
+              </div>
+            </div>
+            <div className="foot">
+              день <b>{usd(d.avg_daily_usd)}</b><span className="sep">·</span>месяц <b>{usd(d.month.usd)}</b><span className="sep">·</span>вчера <b>{usd(d.yesterday_usd)}</b>
+            </div>
+            {b?.clamped && (
+              <div className="muted2" style={{ color: 'var(--amber)', padding: '0 16px 12px' }}>
+                Пополнение старше истории Anthropic (год, не раньше 2026) — расход посчитан не весь. Впишите свежее.
+              </div>
+            )}
+          </>
+        )}
+
+        {form && editing && (
+          <div className="foot" style={{ color: 'inherit' }}>
+            <div className="row" style={{ gap: 8, alignItems: 'flex-end', flexWrap: 'nowrap' }}>
+              <label style={{ flex: '1 1 0', minWidth: 0 }}>
+                <div className="muted2" style={{ marginBottom: 4 }}>Сумма $</div>
+                <input value={form.topup} onChange={set('topup')} inputMode="decimal" placeholder="6"
+                  aria-label="Сумма $" style={{ width: '100%' }} />
+              </label>
+              <label style={{ flex: '1.5 1 0', minWidth: 0, overflow: 'hidden' }}>
+                <div className="muted2" style={{ marginBottom: 4 }}>Дата</div>
+                {/* iOS рисует поле даты шире колонки и оно налезало на соседнее */}
+                <input type="date" value={form.at} onChange={set('at')} aria-label="Дата пополнения"
+                  style={{ width: '100%', minWidth: 0, maxWidth: '100%', boxSizing: 'border-box' }} />
+              </label>
+              <label style={{ flex: '1 1 0', minWidth: 0 }}>
+                <div className="muted2" style={{ marginBottom: 4 }}>Порог $</div>
+                <input value={form.thr} onChange={set('thr')} inputMode="decimal" placeholder="2"
+                  aria-label="Порог $" style={{ width: '100%' }} />
+              </label>
+            </div>
+            {Number(form.thr) >= Number(form.topup) && Number(form.topup) > 0 && (
+              <div className="muted2" style={{ color: 'var(--red)', marginTop: 6 }}>
+                Порог выше суммы — push каждый день
+              </div>
+            )}
+            <button className="pill pri" style={{ marginTop: 12 }} disabled={busy} onClick={save}>Сохранить</button>
+          </div>
+        )}
       </div>
-
-      {q.error && !d && <div style={{ color: 'var(--bad)' }}>{q.error}</div>}
-      {!d && !q.error && <div className="empty">Загрузка…</div>}
-      {d?.error && <div style={{ color: 'var(--bad)', marginBottom: 8 }}>{d.error}</div>}
-
-      {d?.ok && (
-        <>
-          {/* Две крупные цифры — всё, что нужно знать про счёт: сколько на нём и
-              до какого числа хватит. Графики и разбивку по моделям убрали: ключ
-              один, модель почти одна, а столбики ничего не добавляли к тексту
-              (решение владельца 16.12.2026) */}
-          <div style={{ display: 'flex', gap: 10 }}>
-            {/* Правка — тапом по карточке, без пояснений: панелью пользуется
-                только вендор (решение владельца 16.12.2026) */}
-            <button type="button" onClick={() => setEdit(e => !e)} aria-expanded={editing}
-              style={{ ...HERO, position: 'relative', textAlign: 'left', border: 0, font: 'inherit', color: 'inherit', cursor: 'pointer',
-                outline: editing ? '2px solid var(--accent)' : 'none' }}>
-              <span aria-hidden style={{ position: 'absolute', top: 10, right: 12, color: editing ? 'var(--accent)' : 'var(--mut2)' }}>✎</span>
-              <div className="muted" style={{ fontSize: 13 }}>На счёте</div>
-              <div style={{ ...BIG, ...(b?.low ? { color: 'var(--bad)' } : {}) }}>{b ? usd(b.remaining_usd) : '—'}</div>
-              <div className="muted2" style={{ fontSize: 13 }}>{d.budget ? `с ${dm(d.budget.topup_at)}` : '—'}</div>
-            </button>
-            <div style={HERO}>
-              <div className="muted" style={{ fontSize: 13 }}>Хватит до</div>
-              <div style={{ ...BIG, ...(b?.low ? { color: 'var(--bad)' } : {}) }}>{untilDate(b)}</div>
-              <div className="muted2" style={{ fontSize: 13 }}>{untilSub(b)}</div>
-            </div>
-          </div>
-          <div className="row" style={{ justifyContent: 'space-between', marginTop: 12, flexWrap: 'wrap', gap: 6 }}>
-            <span className="muted">день <b style={NUM}>{usd(d.avg_daily_usd)}</b></span>
-            <span className="muted">месяц <b style={NUM}>{usd(d.month.usd)}</b></span>
-            <span className="muted">вчера <b style={NUM}>{usd(d.yesterday_usd)}</b></span>
-          </div>
-          {b?.clamped && (
-            <div className="muted2" style={{ color: 'var(--warn)', marginTop: 6 }}>
-              Пополнение старше истории Anthropic (год, не раньше 2026) — расход посчитан не весь. Впишите свежее.
-            </div>
-          )}
-        </>
-      )}
-
-      {form && editing && (
-        <div style={{ marginTop: 12 }}>
-          <div className="row" style={{ gap: 8, alignItems: 'flex-end' }}>
-            <label style={{ flex: '1 1 90px', minWidth: 0 }}>
-              <div className="muted2" style={{ fontSize: 12, marginBottom: 2 }}>Сумма $</div>
-              <input value={form.topup} onChange={set('topup')} inputMode="decimal" placeholder="6"
-                aria-label="Сумма $" style={{ width: '100%' }} />
-            </label>
-            <label style={{ flex: '1 1 130px', minWidth: 0, overflow: 'hidden' }}>
-              <div className="muted2" style={{ fontSize: 12, marginBottom: 2 }}>Дата</div>
-              {/* iOS рисует поле даты шире колонки и оно налезало на соседнее */}
-              <input type="date" value={form.at} onChange={set('at')} aria-label="Дата пополнения"
-                style={{ width: '100%', minWidth: 0, maxWidth: '100%', boxSizing: 'border-box' }} />
-            </label>
-            <label style={{ flex: '1 1 90px', minWidth: 0 }}>
-              <div className="muted2" style={{ fontSize: 12, marginBottom: 2 }}>Порог $</div>
-              <input value={form.thr} onChange={set('thr')} inputMode="decimal" placeholder="2"
-                aria-label="Порог $" style={{ width: '100%' }} />
-            </label>
-          </div>
-          {Number(form.thr) >= Number(form.topup) && Number(form.topup) > 0 && (
-            <div className="muted2" style={{ color: 'var(--danger, #c0392b)', marginTop: 4 }}>
-              Порог выше суммы — push каждый день
-            </div>
-          )}
-          <div className="row" style={{ marginTop: 8 }}>
-            <button className="btn sm pri" disabled={busy} onClick={save}>Сохранить</button>
-          </div>
-        </div>
-      )}
-    </div>
+    </section>
   )
 }

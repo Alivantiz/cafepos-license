@@ -19,6 +19,13 @@ export const whenText = (s) => {
   return d === 0 ? `сегодня ${hhmm(s)}` : d === 1 ? `вчера ${hhmm(s)}` : fmtDate(s)
 }
 
+/** Коротко для строки: «09:12» сегодня, «вчера», дальше — «12.12». */
+export const whenShort = (s) => {
+  if (!s) return ''
+  const d = daysAgo(s)
+  return d === 0 ? hhmm(s) : d === 1 ? 'вчера' : fmtDate(s).slice(0, 5)
+}
+
 export default function Requests({ onApproved, onReload }) {
   const { data, error, loading, reload } = useApi('requests/list')
   useEffect(() => { onReload?.(() => reload) }, [reload, onReload])

@@ -1,10 +1,17 @@
 // Карточка клиента — всё про одно заведение на одной странице. Главное
 // действие («Продлить») и звонок — сразу под именем: раньше до «Продлить»
 // было ~1650px прокрутки мимо журнала кассы, команд и плиток. Редкое и
-// опасное — в «⋯», обслуживание кассы и прочее — свёрнутыми разделами.
-import { useState } from 'react'
-import { api, useApi, fmtDate, daysLeft, daysAgo, money, agoText, agoFine, plural, paidClaim, hhmm, isPaySos, sosText } from '../api'
-import { Chart, Tag, Modal, toast, confirmDialog, calendar, CopyBtn, ActionMenu, Icon, Seg, TopSlot, telHref } from '../ui'
+// опасное — в «⋯», остальное — строками «название — значение ›», которые
+// раскрываются на месте (вид — по утверждённому макету 16.12.2026).
+import { useRef, useState } from 'react'
+import { api, useApi, fmtDate, daysLeft, daysAgo, money, agoText, agoFine, plural, paidClaim, hhmm, isPaySos, sosShort } from '../api'
+import { Tag, Modal, toast, confirmDialog, calendar, CopyBtn, ActionMenu, Icon, Seg, Tenge, telHref } from '../ui'
+import { trialState } from './Trials'
+
+const MON = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек']
+/** «19 дек» — крупной цифрой в ячейке срока. */
+const dayMon = (s) => { const d = new Date(s); return `${d.getDate()} ${MON[d.getMonth()]}` }
+const TRIAL_DAYS = 14   // как в кассе и в Trials.jsx
 
 // Касса сообщила о беде и с тех пор не выходила на связь. «Связь» ставит
 // только ЗДОРОВЫЙ звонок: у сломанной нет id лицензии, и облако выходит
@@ -13,26 +20,15 @@ export const sosActive = (c, days = 7) => !!(c?.last_sos && c.last_sos_at
   && daysAgo(c.last_sos_at) != null && daysAgo(c.last_sos_at) <= days
   && !(c.last_seen_at && new Date(c.last_seen_at) > new Date(c.last_sos_at)))
 
-/** Метка срока: «до 19.12.2026 · 5 дней», «истекла», «бессрочная». */
-export function expiryWhy(c) {
-  if (c.kind === 'trial') return { tone: 'warn', text: 'пробная установка' }
-  if (c.revoked) return { tone: 'bad', text: 'отозвана' }
-  const left = daysLeft(c.expires_at)
-  if (left === null) return { tone: 'ok', text: 'бессрочная' }
-  if (left <= 0) return { tone: 'bad', text: `истекла ${fmtDate(c.expires_at)}` }
-  return { tone: left <= 14 ? 'warn' : 'ok', text: `до ${fmtDate(c.expires_at)} · ${left} ${plural(left, ['день', 'дня', 'дней'])}` }
-}
-
-/** Раздел карточки, свёрнутый в одну строку с сутью. */
-function Fold({ title, sub, open, children }) {
+/** Раздел карточки — строка «название — значение ›», раскрывается на месте. */
+function Fold({ icon, title, val, open, children, foldRef }) {
   return (
-    <details className="fold" open={open}>
-      <summary>
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontWeight: 600, fontSize: 15 }}>{title}</div>
-          {sub && <div className="muted2" style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{sub}</div>}
-        </div>
-        <span className="chev">{Icon.chevDown}</span>
+    <details open={open} ref={foldRef}>
+      <summary className="lr">
+        <span className="tile gray">{icon}</span>
+        <div className="t">{title}</div>
+        <div className="val">{val}</div>
+        <span className="chev">{Icon.chevRight}</span>
       </summary>
       <div className="fold-body">{children}</div>
     </details>
@@ -120,7 +116,6 @@ export default function ClientCard({ c, kaspiPhone, cities, onBack, onChanged, o
 
   const paidAt = trial ? null : paidClaim(c)
   const grow = c.prevRevenue7 > 0 ? Math.round((c.revenue7 - c.prevRevenue7) / c.prevRevenue7 * 100) : null
-  const why = expiryWhy(c)
   const sos = sosActive(c)
   const max = Math.max(0, ...days.map(d => d.revenue))
   const renewals = c.renewals || []
@@ -131,6 +126,9 @@ export default function ClientCard({ c, kaspiPhone, cities, onBack, onChanged, o
   const pointMembers = point ? licenses.filter(l => l.point_id === point.id) : []
   const logPending = c.log_requested_at && (!c.last_log_at || new Date(c.last_log_at) < new Date(c.log_requested_at))
   const cmdPending = c.cmd_requested_at && (!c.cmd_done_at || new Date(c.cmd_done_at) < new Date(c.cmd_requested_at))
+  // Строка сбоя ведёт в «Обслуживание»: там журнал и перезапуск
+  const service = useRef(null)
+  const toService = () => { const d = service.current; if (d) { d.open = true; d.scrollIntoView({ behavior: 'smooth', block: 'start' }) } }
 
   const menuItems = [
     { label: c.hidden ? 'Вернуть в список' : 'Скрыть из списков', hint: c.hidden ? '' : 'тестовая касса', icon: Icon.eyeOff, onClick: () => setHidden(!c.hidden) },
@@ -141,37 +139,74 @@ export default function ClientCard({ c, kaspiPhone, cities, onBack, onChanged, o
       : { label: 'Отозвать лицензию', icon: Icon.ban, bad: true, onClick: () => setRevoked(true) },
   ].filter(Boolean)
 
+  // SOS: касса сама сообщила, что заблокирована или на отсрочке. Свежее
+  // недели — строка; если с тех пор вышла на связь — беда позади, и красным
+  // кричать не о чем: к вечно красному привыкают. Кончившийся срок поломкой
+  // не показываем: он и так виден в сроке.
+  const sosShown = c.last_sos && !isPaySos(c) && daysAgo(c.last_sos_at) != null && daysAgo(c.last_sos_at) <= 7
+  const sosWhat = c.last_sos ? sosShort(c) + (c.last_sos.grace ? ' · по отсрочке' : '') : ''
+
+  // Верхние цифры: у платящего — срок и цена, у пробы — дни пробы и чеки
+  const left = daysLeft(c.expires_at)
+  const ts = trial ? trialState(c) : null
+  const trialEnd = trial && c.started_at ? new Date(new Date(c.started_at).getTime() + TRIAL_DAYS * 86400000) : null
+  const stale = (daysAgo(c.last_sale_at) ?? 99) >= 3
+  // Средний чек: у платящего — за 30 дней, у пробы — за её неделю
+  const avg = trial ? (c.receipts7 ? Math.round((c.revenue7 || 0) / c.receipts7) : 0) : c.avgCheck
+  const checks = trial ? (c.receipts7 || 0) : (c.receipts30 || 0)
+
   return (
     <>
-      {!side && <TopSlot><button className="topback" onClick={leave}>{Icon.back}Клиенты</button></TopSlot>}
-      <div style={{ margin: '2px 2px 12px' }}>
-        <div className="row" style={{ flexWrap: 'nowrap', alignItems: 'flex-start' }}>
-          <h1 style={{ flex: 1, minWidth: 0, fontSize: 22, overflowWrap: 'anywhere' }}>{name}</h1>
-          {side && <button className="btn ghost sm" onClick={leave} aria-label="Закрыть карточку" title="Закрыть">✕</button>}
-        </div>
-        {/* Телефон под именем: звонить надо отсюда, а не искать контакт в заметке. */}
-        {c.contact && <a href={telHref(c.contact)} style={{ fontSize: 15, textDecoration: 'none' }}>{c.contact}</a>}
-        <div className="row" style={{ gap: 6, marginTop: 8 }}>
-          <span className={'why ' + why.tone}>{why.text}</span>
-          {/* Цена одного продления, а не «в месяц»: кто-то платит за месяц,
-              кто-то за год — приводить к общему периоду значит гадать. */}
-          {!trial && (c.price ? <span className="why mut">{money(c.price)} / продление</span>
-            : <span className="why mut">цена не указана</span>)}
-          {c.city && <span className="why mut">{c.city}</span>}
-          {c.hidden && <span className="why mut">скрыта из сводки</span>}
-        </div>
+      <div className="navback">
+        {!side ? <button className="topback" onClick={leave}>{Icon.back}Клиенты</button> : <span />}
+        {side && <button className="xbtn ib sm gray" onClick={leave} aria-label="Закрыть карточку" title="Закрыть">{Icon.x}</button>}
       </div>
-
-      {/* Клиент перевёл деньги и нажал на кассе «Я оплатил» — касса стоит и
-          ждёт. Над кнопкой «Продлить»: пометка — повод, кнопка — действие,
-          второй «Продлить» в самой пометке только путал */}
-      {paidAt && (
-        <div className="plate warn" style={{ marginBottom: 10 }}>
-          <b>{`${daysAgo(paidAt) > 0 ? fmtDate(paidAt) + ' ' : ''}в ${hhmm(paidAt)} нажал «Я оплатил» — проверьте Kaspi и продлите`}</b>
+      <h1 className="ptitle">{name}</h1>
+      {/* Город и телефон мелко под именем; звонят кнопкой ниже */}
+      {(c.city || c.contact || c.hidden) && (
+        <div className="sub">
+          {[c.city, c.contact, c.hidden ? 'скрыта из сводки' : null].filter(Boolean)
+            .map((x, i) => <span key={i}>{i > 0 && <span className="sep">·</span>}{x}</span>)}
         </div>
       )}
 
-      <div className="row" style={{ gap: 8, flexWrap: 'nowrap', marginBottom: 14 }}>
+      {(paidAt || sosShown) && (
+        <section className="sect tight">
+          <div className="list">
+            {/* Клиент перевёл деньги и нажал на кассе «Я оплатил» — касса стоит
+                и ждёт. Пометка — повод, «Продлить» ниже — действие. */}
+            {paidAt && (
+              <div className="lr">
+                <span className="tile green">{Icon.cash}</span>
+                <div className="body">
+                  <div className="t">Оплатил</div>
+                  <div className="m">{`${daysAgo(paidAt) > 0 ? fmtDate(paidAt) : 'сегодня'} ${hhmm(paidAt)}`}</div>
+                </div>
+              </div>
+            )}
+            {sosShown && (sos ? (
+              <button className="lr" onClick={toService}>
+                <span className="tile red">{Icon.alert}</span>
+                <div className="body">
+                  <div className="t">Сбой · {sosWhat}</div>
+                  <div className="m">{agoFine(c.last_sos_at)} · v{c.last_sos.app || '—'}</div>
+                </div>
+                <span className="chev">{Icon.chevRight}</span>
+              </button>
+            ) : (
+              <div className="lr">
+                <span className="tile gray">{Icon.alert}</span>
+                <div className="body">
+                  <div className="t">Был сбой · {sosWhat}</div>
+                  <div className="m">{agoText(c.last_sos_at)} · v{c.last_sos.app || '—'} · с тех пор на связи</div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      <div className="actions sect tight">
         {/* Горячий триал — главный повод действовать: лицензию выпускаем
             прямо отсюда, сразу на его компьютер. */}
         {trial
@@ -181,143 +216,152 @@ export default function ClientCard({ c, kaspiPhone, cities, onBack, onChanged, o
         {!trial && c.id && <button className="ib" aria-label="Ещё действия" title="Ещё" onClick={() => setMenu(true)}>{Icon.more}</button>}
       </div>
 
-
-      {!c.telemetry && (
-        <div className="plate mut" style={{ marginBottom: 14 }}>
-          <b style={{ color: 'var(--fg)' }}>Данных о работе нет.</b>{' '}
-          Касса ещё не обновилась до версии, которая отправляет итоги дня.
-          Лицензия и связь при этом видны — они приходят по старому каналу.
-        </div>
-      )}
-
-      {/* SOS: касса сама сообщила, что заблокирована или на отсрочке. Свежее
-          недели — тревога; если с тех пор вышла на связь — беда позади, и
-          красным кричать не о чем: к вечно красному привыкают. */}
-      {c.last_sos && !isPaySos(c) && daysAgo(c.last_sos_at) != null && daysAgo(c.last_sos_at) <= 7 && (() => {
-        // Кончившийся срок не показываем как поломку: он и так виден в сроке
-        const what = sosText(c) + (c.last_sos.grace ? ' (дорабатывала смену по отсрочке)' : '')
-        if (!sos) {
-          return (
-            <div className="muted2" style={{ marginBottom: 14 }}>
-              Касса сообщала о проблеме {agoText(c.last_sos_at)} ({what},
-              версия {c.last_sos.app || '—'}) — с тех пор вышла на связь и работает.
+      <section className="sect tight">
+        {trial ? (
+          <div className="list cells">
+            <div className="cell">
+              <div className="cell-l">Проба</div>
+              <div className={'cell-n' + (ts.key === 'lapsed' || ts.key === 'dead' ? ' red' : ts.left != null && ts.left <= 3 ? ' amber' : '')}>
+                {ts.key === 'lapsed' || ts.key === 'dead' ? 'истекла' : ts.left != null ? `ещё ${ts.left} дн` : '—'}</div>
+              <div className="cell-c">{ts.key === 'lapsed' ? 'кассу открывают' : trialEnd ? 'до ' + dayMon(trialEnd) : ''}</div>
             </div>
-          )
-        }
-        return (
-          <div className="plate bad" style={{ marginBottom: 14 }}>
-            <b>Касса сообщала о проблеме</b>{' '}
-            <span style={{ color: 'var(--mut)' }}>{agoText(c.last_sos_at)} · версия {c.last_sos.app || '—'}</span>
-            <div style={{ marginTop: 4, color: 'var(--mut)' }}><b>{what}</b> · журнал и перезапуск — в «Обслуживании кассы» ниже</div>
-          </div>
-        )
-      })()}
-
-      <div className="list" style={{ marginBottom: 12 }}>
-        <div className="stats">
-          <div>
-            <div className="l">Выручка 7 дней</div>
-            <div className="n">{money(c.revenue7 || 0)}</div>
-            <div className="h" style={grow !== null ? { color: grow >= 0 ? 'var(--ok)' : 'var(--bad)' } : undefined}>
-              {grow !== null ? `${grow >= 0 ? '▲' : '▼'} ${Math.abs(grow)}% к прошлой` : 'сравнить не с чем'}</div>
-          </div>
-          <div>
-            <div className="l">Последняя продажа</div>
-            <div className="n" style={(daysAgo(c.last_sale_at) ?? 99) >= 3 ? { color: 'var(--bad)' } : undefined}>
-              {agoText(c.last_sale_at, c.telemetry ? 'продаж не было' : 'связи не было')}</div>
-            <div className="h">{c.last_sale_at ? new Date(c.last_sale_at).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })
-              : c.usage_at ? `итоги от кассы: ${agoText(c.usage_at)}` : 'касса ещё не отчитывалась'}</div>
-          </div>
-          <div>
-            <div className="l">Средний чек</div>
-            <div className="n">{c.avgCheck ? money(c.avgCheck) : '—'}</div>
-            <div className="h">за 30 дней · {(c.receipts30 || 0).toLocaleString('ru-RU')} {plural(c.receipts30 || 0, ['чек', 'чека', 'чеков'])}</div>
-          </div>
-          <div>
-            <div className="l">Связь</div>
-            <div className="n">{agoFine(c.last_seen_at).replace(' назад', '')}</div>
-            <div className="h">{c.app_version ? 'версия ' + c.app_version : 'версия неизвестна'}</div>
-          </div>
-        </div>
-      </div>
-
-      <div className="list">
-        <Fold title="Выручка по дням" sub={`30 дней · ${c.revenue30 ? 'всего ' + money(c.revenue30) + ' · ' : ''}максимум ${money(max)}`}>
-          <Chart days={days} />
-        </Fold>
-
-        <Fold title="Лицензия" sub={trial
-          ? `проба с ${fmtDate(c.started_at)} · связь ${agoFine(c.last_seen_at)}`
-          : [`код ${c.subject}`, `${c.terminals ?? 1} ${plural(c.terminals ?? 1, ['терминал', 'терминала', 'терминалов'])}`, `с ${fmtDate(c.created_at)}`].join(' · ')}>
-          <dl className="kv">
-            {/* Значок, а не слово «копировать»: рядом с длинным кодом оно не
-                помещалось в строку и уносило кнопку на следующую. */}
-            <dt>Код</dt>
-            <dd className="mono" style={{ fontSize: 13 }}>{c.subject} <CopyBtn text={c.subject} title="Скопировать код" /></dd>
-            {/* У пробы код и «компьютер» — одно и то же, а терминалы и дата
-                выпуска лицензии смысла не имеют. */}
-            {!trial && <>
-              <dt>Компьютер</dt>
-              <dd className="mono" style={{ fontSize: 13 }}>
-                {c.machine_id || 'не привязана'}
-                {c.machine_id && <> <CopyBtn text={c.machine_id} title="Скопировать код компьютера" /></>}</dd>
-              <dt>Терминалов</dt><dd>{c.terminals ?? 1}</dd>
-              <dt>Телефонов и планшетов</dt><dd>{c.phones ?? 1}{c.point_id ? ' на точку' : ''}</dd>
-              <dt>Цена продления</dt>
-              <dd>{c.price ? money(c.price) : <span className="muted2">не указана</span>}</dd>
-              <dt>Заведена</dt><dd>{fmtDate(c.created_at)}</dd>
-              <dt>Касс / точек</dt><dd>{c.registers ?? '—'} / {c.locations ?? '—'}</dd>
-            </>}
-            <dt>Связь</dt><dd>{agoFine(c.last_seen_at)}</dd>
-            {trial && <><dt>Проба с</dt><dd>{fmtDate(c.started_at)}</dd></>}
-          </dl>
-        </Fold>
-
-        {!trial && (
-          <Fold title="Оплаты" sub={renewals.length
-            ? `${renewals.length} · всего ${money(paidTotal)} · последняя ${fmtDate(renewals[0]?.created_at)}`
-            : 'продлений из панели ещё не было'}>
-            <History rows={renewals} />
-          </Fold>
-        )}
-
-        {!trial && (
-          <Fold title="Заметка" sub={(c.notes || '').split('\n')[0] || 'пусто — добавить'} open={dirty}>
-            <textarea rows={5} value={notes} onChange={e => setNotes(e.target.value)}
-              placeholder="Чем занимаются, кто контактное лицо, о чём договорились"
-              style={{ resize: 'vertical' }} />
-            <div className="row">
-              <button className="btn" disabled={busy || !dirty} onClick={save}>Сохранить</button>
+            <div className="cell">
+              <div className="cell-l">Чеков</div>
+              <div className="cell-n">{c.telemetry ? (c.receipts7 || 0).toLocaleString('ru-RU') : '—'}</div>
+              <div className="cell-c">{c.telemetry ? `за 7 дней${c.receipts7 > 0 ? ' · торгует' : ''}` : 'нет данных'}</div>
             </div>
-          </Fold>
+          </div>
+        ) : (
+          <div className="list cells">
+            <div className="cell">
+              <div className="cell-l">Срок</div>
+              {/* Цена одного продления, а не «в месяц»: кто-то платит за месяц,
+                  кто-то за год — приводить к общему периоду значит гадать. */}
+              {c.revoked ? <><div className="cell-n red">отозвана</div><div className="cell-c">{c.expires_at ? 'до ' + fmtDate(c.expires_at) : ''}</div></>
+                : left === null ? <><div className="cell-n">бессрочная</div><div className="cell-c" /></>
+                  : left <= 0 ? <><div className="cell-n red">истекла</div><div className="cell-c">{fmtDate(c.expires_at)}</div></>
+                    : <><div className={'cell-n' + (left <= 14 ? ' amber' : '')}>{dayMon(c.expires_at)}</div>
+                      <div className="cell-c">через {left} {plural(left, ['день', 'дня', 'дней'])}</div></>}
+            </div>
+            <div className="cell">
+              <div className="cell-l">Цена</div>
+              <div className="cell-n">{c.price ? <Tenge n={c.price} /> : '—'}</div>
+              <div className="cell-c">{c.price ? 'за продление' : 'не указана'}</div>
+            </div>
+          </div>
         )}
+      </section>
 
-        {/* Журнал и команды кассе нужны во время аварии, а не каждый день:
-            свёрнуты, но раскрыты сами, когда касса кричит SOS или ответ на
-            запрос ещё в пути. */}
-        {!trial && c.id && (
-          <Fold title="Обслуживание кассы" sub="журнал · перезапуск · справочники"
-            open={sos || !!logPending || !!cmdPending}>
-            <LogRequest c={c} onDone={onChanged} missingCols={missingCols} />
-            <CmdPanel c={c} onDone={onChanged} missingCols={missingCols} />
-            <PinResetCode c={c} />
-          </Fold>
-        )}
+      <section className="sect">
+        <h2 className="sect-h">Касса</h2>
+        <div className="list">
+          {c.telemetry ? (
+            <>
+              <div className="cell">
+                <div className="cell-l">Выручка за неделю</div>
+                <div className="hero-n">
+                  <span className="cell-n"><Tenge n={c.revenue7 || 0} /></span>
+                  {grow !== null && <span className="pct">{grow >= 0 ? Icon.up : Icon.down}{Math.abs(grow)}%</span>}
+                </div>
+                <div className="cell-c">30 дн <b>{money(c.revenue30 || 0)}</b><span className="sep">·</span>лучший день <b>{money(max)}</b></div>
+              </div>
+              <div className="cells top">
+                <div className="cell">
+                  <div className="cell-l">Продажа</div>
+                  <div className={'cell-n' + (stale ? ' red' : '')}>{c.last_sale_at ? agoText(c.last_sale_at) : '—'}</div>
+                  <div className="cell-c">{c.last_sale_at
+                    ? (daysAgo(c.last_sale_at) > 0 ? fmtDate(c.last_sale_at).slice(0, 5) + ' ' : '') + hhmm(c.last_sale_at)
+                    : c.usage_at ? `итоги ${agoText(c.usage_at)}` : 'продаж не было'}</div>
+                </div>
+                <div className="cell">
+                  <div className="cell-l">Средний чек</div>
+                  <div className="cell-n">{avg ? <Tenge n={avg} /> : '—'}</div>
+                  <div className="cell-c">{checks.toLocaleString('ru-RU')} {plural(checks, ['чек', 'чека', 'чеков'])} за {trial ? '7' : '30'} дн</div>
+                </div>
+              </div>
+            </>
+          ) : (
+            // Касса ещё не обновилась до версии, которая отправляет итоги дня.
+            // Лицензия и связь при этом видны — они приходят по старому каналу.
+            <div className="lr">
+              <span className="tile gray">{Icon.info}</span>
+              <div className="body"><div className="t">Нет данных</div><div className="m">касса на старой версии</div></div>
+            </div>
+          )}
+          <div className="foot">связь <b>{agoFine(c.last_seen_at)}</b><span className="sep">·</span>{c.app_version ? 'v' + c.app_version : 'версия неизвестна'}</div>
+        </div>
+      </section>
 
-        {!trial && (
-          <Fold title="Точка" sub={point
-            ? `${point.name} · ${licenses.filter(l => l.point_id === point.id).length} ${plural(licenses.filter(l => l.point_id === point.id).length, ['касса', 'кассы', 'касс'])}`
-            : 'не в точке · добавить…'}>
-            <PointBlock c={c} points={points} licenses={licenses} kaspiPhone={kaspiPhone} onChanged={onChanged} />
+      <section className="sect">
+        <div className="list kvl">
+          <Fold icon={Icon.key} title="Лицензия" val={trial ? 'проба' : '…' + String(c.subject || '').slice(-4).toUpperCase()}>
+            <dl className="kv">
+              {/* Значок, а не слово «копировать»: рядом с длинным кодом оно не
+                  помещалось в строку и уносило кнопку на следующую. */}
+              <dt>Код</dt>
+              <dd className="mono" style={{ fontSize: 13 }}>{c.subject} <CopyBtn text={c.subject} title="Скопировать код" /></dd>
+              {/* У пробы код и «компьютер» — одно и то же, а терминалы и дата
+                  выпуска лицензии смысла не имеют. */}
+              {!trial && <>
+                <dt>Компьютер</dt>
+                <dd className="mono" style={{ fontSize: 13 }}>
+                  {c.machine_id || 'не привязана'}
+                  {c.machine_id && <> <CopyBtn text={c.machine_id} title="Скопировать код компьютера" /></>}</dd>
+                <dt>Терминалов</dt><dd>{c.terminals ?? 1}</dd>
+                <dt>Телефонов и планшетов</dt><dd>{c.phones ?? 1}{c.point_id ? ' на точку' : ''}</dd>
+                <dt>Цена продления</dt>
+                <dd>{c.price ? money(c.price) : <span className="muted2">не указана</span>}</dd>
+                <dt>Заведена</dt><dd>{fmtDate(c.created_at)}</dd>
+                <dt>Касс / точек</dt><dd>{c.registers ?? '—'} / {c.locations ?? '—'}</dd>
+              </>}
+              <dt>Связь</dt><dd>{agoFine(c.last_seen_at)}</dd>
+              {trial && <><dt>Проба с</dt><dd>{fmtDate(c.started_at)}</dd></>}
+            </dl>
           </Fold>
-        )}
 
-        {!trial && (
-          <Fold title="Облачная копия" sub={c.key_at ? `ключ сдан ${fmtDate(c.key_at)}` : 'ключ ещё не сдан'}>
-            <RestoreBlock c={c} licenses={licenses} onChanged={onChanged} />
-          </Fold>
-        )}
-      </div>
+          {!trial && (
+            <Fold icon={Icon.receipt} title="Оплаты" val={renewals.length ? `${renewals.length} · ${money(paidTotal)}` : 'нет'}>
+              <History rows={renewals} />
+            </Fold>
+          )}
+
+          {!trial && (
+            <Fold icon={Icon.note} title="Заметка" val={(c.notes || '').split('\n')[0]} open={dirty}>
+              <textarea rows={5} value={notes} onChange={e => setNotes(e.target.value)}
+                placeholder="Чем занимаются, кто контактное лицо, о чём договорились"
+                style={{ resize: 'vertical' }} />
+              <div className="row">
+                <button className="pill pri" disabled={busy || !dirty} onClick={save}>Сохранить</button>
+              </div>
+            </Fold>
+          )}
+
+          {/* Журнал и команды кассе нужны во время аварии, а не каждый день:
+              свёрнуты, но раскрыты сами, когда касса кричит SOS или ответ на
+              запрос ещё в пути. */}
+          {!trial && c.id && (
+            <Fold icon={Icon.wrench} title="Обслуживание" foldRef={service}
+              val={cmdPending || logPending ? 'ждёт кассу' : ''}
+              open={sos || !!logPending || !!cmdPending}>
+              <LogRequest c={c} onDone={onChanged} missingCols={missingCols} />
+              <CmdPanel c={c} onDone={onChanged} missingCols={missingCols} />
+              <PinResetCode c={c} />
+            </Fold>
+          )}
+
+          {!trial && (
+            <Fold icon={Icon.pin} title="Точка" val={point ? `${point.name} · ${pointMembers.length}` : 'нет'}>
+              <PointBlock c={c} points={points} licenses={licenses} kaspiPhone={kaspiPhone} onChanged={onChanged} />
+            </Fold>
+          )}
+
+          {!trial && (
+            <Fold icon={Icon.cloud} title="Облачная копия" val={c.key_at ? fmtDate(c.key_at).slice(0, 5) : 'нет'}>
+              <RestoreBlock c={c} licenses={licenses} onChanged={onChanged} />
+            </Fold>
+          )}
+        </div>
+      </section>
 
       {menu && <ActionMenu title={name} items={menuItems} onClose={() => setMenu(false)} />}
       {renew && (pointMembers.length > 1 && renew !== 'one'

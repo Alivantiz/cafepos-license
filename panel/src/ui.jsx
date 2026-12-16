@@ -91,6 +91,15 @@ export function Suggest({ value, onChange, options, placeholder, autoFocus }) {
   )
 }
 
+/** Сумма крупной цифрой: число и знак тенге серым, как в макетах. */
+export function Tenge({ n, short }) {
+  const s = money(n, short)
+  return <>{s.replace(/ ₸$/, '')}<span className="cur">₸</span></>
+}
+
+/** Первая буква заглавная: «кафе» → «Кафе» в подписи строки. */
+export const cap = (s) => (s ? String(s)[0].toUpperCase() + String(s).slice(1) : s)
+
 export function Tag({ tone, children }) {
   return <span className={'tag' + (tone ? ' ' + tone : '')}><i className="dot" />{children}</span>
 }
@@ -114,38 +123,6 @@ export function calendar(days, tail) {
   // клиента иначе рисовались бы три недели нулей до его появления.
   const from = days[0].day
   return out.filter(d => d.day >= from)
-}
-
-/** Линия выручки по дням. days: [{day, revenue}] уже отсортированы по дате. */
-export function Chart({ days, height = 160 }) {
-  if (!days || days.length < 2) return <div className="empty">Мало данных для графика</div>
-  const w = 600, h = height, pad = 4
-  const max = Math.max(...days.map(d => d.revenue), 1)
-  const x = i => pad + (i * (w - pad * 2)) / (days.length - 1)
-  const y = v => h - pad - (v / max) * (h - pad * 2 - 14)
-  const line = days.map((d, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(d.revenue).toFixed(1)}`).join(' ')
-  const area = `${line} L${x(days.length - 1).toFixed(1)},${h - pad} L${x(0).toFixed(1)},${h - pad} Z`
-  return (
-    <>
-    <svg className="chart" style={{ height }} viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" role="img"
-      aria-label={`Выручка по дням, максимум ${money(max)}`}>
-      <path d={area} fill="var(--accent)" opacity=".12" />
-      <path d={line} fill="none" stroke="var(--accent)" strokeWidth="2"
-        vectorEffect="non-scaling-stroke" strokeLinejoin="round" />
-      {/* Овал вместо точки: preserveAspectRatio="none" тянет всё по X, поэтому
-          круг рисуем эллипсом с обратной пропорцией и не у самого края. */}
-      <ellipse cx={Math.min(x(days.length - 1), w - 6)} cy={y(days[days.length - 1].revenue)}
-        rx={w / 220} ry="3.5" fill="var(--accent)" />
-    </svg>
-    {/* Подпись одной строкой: дата начала слева, итог справа — три
-        подписи вразброс на телефоне переносились на две строки. */}
-    <div className="row" style={{ justifyContent: 'space-between', marginTop: 6, flexWrap: 'nowrap' }}>
-      <span className="muted2">{days[0].day.slice(8) + '.' + days[0].day.slice(5, 7)}</span>
-      <span className="muted2" style={{ textAlign: 'right' }}>
-        последний день {money(days[days.length - 1].revenue, true)} · макс. {money(max, true)}</span>
-    </div>
-    </>
-  )
 }
 
 /** Та же линия, но в размер ячейки таблицы. */
@@ -210,8 +187,7 @@ export function Modal({ title, onClose, children, keepOpen }) {
           <div className="grab" aria-hidden="true" />
           <div className="row" style={{ alignItems: 'flex-start', flexWrap: 'nowrap' }}>
             <h3 style={{ flex: 1, minWidth: 0 }}>{title}</h3>
-            <button className="btn sm ghost" onClick={onClose} aria-label="Закрыть" title="Закрыть"
-              style={{ marginLeft: 8, lineHeight: 1 }}>✕</button>
+            <button className="xbtn" onClick={onClose} aria-label="Закрыть" title="Закрыть">{Icon.x}</button>
           </div>
         </div>
         <div className="modal-body">{children}</div>
@@ -345,6 +321,19 @@ export const Icon = {
   pencil: <S><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" /></S>,
   ban: <S><circle cx="12" cy="12" r="9" /><path d="m5.6 5.6 12.8 12.8" /></S>,
   trash: <S><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" /></S>,
+  // Значки-плашки строк — те же, что в утверждённых макетах
+  cash: <S><rect x="2" y="6" width="20" height="12" rx="2" /><circle cx="12" cy="12" r="2.5" /><path d="M6 12h.01M18 12h.01" /></S>,
+  inbox: <S><path d="M22 12h-6l-2 3h-4l-2-3H2" /><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11Z" /></S>,
+  alert: <S><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z" /><path d="M12 9v4M12 17h.01" /></S>,
+  key: <S><circle cx="7.5" cy="15.5" r="5.5" /><path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3" /></S>,
+  receipt: <S><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z" /><path d="M8 8h8M8 12h8M8 16h5" /></S>,
+  note: <S><path d="M15.5 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8.5L15.5 3Z" /><path d="M15 3v6h6" /></S>,
+  wrench: <S><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" /></S>,
+  pin: <S><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z" /><circle cx="12" cy="10" r="3" /></S>,
+  cloud: <S><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" /></S>,
+  up: <S><path d="M7 17 17 7M8 7h9v9" /></S>,
+  down: <S><path d="M7 7l10 10M17 8v9H8" /></S>,
+  settings: <S><path d="M4 8h9M17 8h3M4 16h3M11 16h9" /><circle cx="15" cy="8" r="2.2" /><circle cx="9" cy="16" r="2.2" /></S>,
 }
 
 // ── Подтверждение ─────────────────────────────────────────────────────
