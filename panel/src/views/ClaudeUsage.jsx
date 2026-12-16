@@ -60,6 +60,78 @@ function Bars({ days }) {
   )
 }
 
+/**
+ * Остаток по дням: от даты пополнения (или 30 последних дней) по вчера, дальше
+ * пунктиром — прогноз при среднем расходе до нуля, линия порога. Считается
+ * назад от сегодняшнего остатка: остаток дня = остаток сейчас + всё, что
+ * потрачено после этого дня. Тап — дата и сумма на тот день.
+ */
+export function balanceSeries(days, budget, balance, horizon = 30) {
+  if (!budget || !balance || !days?.length) return null
+  const since = budget.topup_at
+  const tail = days.filter(x => x.day >= since).slice(-horizon)
+  if (!tail.length) return null
+  const pts = []
+  let after = 0
+  for (let i = tail.length - 1; i >= 0; i--) {
+    pts.unshift({ day: tail[i].day, usd: balance.remaining_usd + after })
+    after += tail[i].usd
+  }
+  // Начало — день пополнения: ещё ничего не потрачено
+  if (tail[0].day === since) pts.unshift({ day: since, usd: balance.remaining_usd + after, start: true })
+  const avg = balance.avg_daily_usd || 0
+  const left = Math.max(0, balance.remaining_usd)
+  const ahead = avg > 0 ? Math.min(60, Math.ceil(left / avg)) : 0
+  return { pts, ahead, avg }
+}
+
+function BalanceChart({ days, budget, balance }) {
+  const [pick, setPick] = useState(null)
+  const s = balanceSeries(days, budget, balance)
+  if (!s) return null
+  const W = 300, H = 96, P = 4
+  const n = s.pts.length + s.ahead
+  const top = Math.max(budget.topup_usd, ...s.pts.map(p => p.usd), budget.threshold_usd) || 1
+  const x = (i) => P + (n > 1 ? (i / (n - 1)) * (W - 2 * P) : 0)
+  const y = (v) => P + (1 - Math.max(0, v) / top) * (H - 2 * P)
+  const line = s.pts.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(p.usd).toFixed(1)}`).join(' ')
+  const last = s.pts.length - 1
+  const endV = s.pts[last].usd
+  const fx = x(last + s.ahead), fy = y(Math.max(0, endV - s.avg * s.ahead))
+  const zeroDay = s.avg > 0 && endV > 0
+    ? new Date(Date.parse(s.pts[last].day + 'T00:00:00Z') + Math.ceil(endV / s.avg) * 86400000).toISOString().slice(0, 10) : null
+  const onPick = (e) => {
+    const r = e.currentTarget.getBoundingClientRect()
+    const rel = ((e.clientX - r.left) / r.width) * W
+    const i = Math.round(((rel - P) / (W - 2 * P)) * (n - 1))
+    setPick(Math.max(0, Math.min(last, i)))
+  }
+  const sel = pick != null ? s.pts[pick] : null
+  return (
+    <>
+      <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', height: 110, marginTop: 12, touchAction: 'none', cursor: 'crosshair' }}
+        onPointerDown={onPick} onPointerMove={(e) => e.buttons && onPick(e)}
+        role="img" aria-label={`Остаток ${usd(endV)}${zeroDay ? `, кончится около ${dm(zeroDay)}` : ''}`}>
+        <line x1={P} x2={W - P} y1={y(budget.threshold_usd)} y2={y(budget.threshold_usd)}
+          stroke="var(--bad)" strokeDasharray="2 3" strokeWidth="1" opacity="0.6" />
+        <path d={line} fill="none" stroke="var(--accent)" strokeWidth="2" strokeLinejoin="round" />
+        {s.ahead > 0 && <line x1={x(last)} y1={y(endV)} x2={fx} y2={fy} stroke="var(--accent)" strokeWidth="1.5" strokeDasharray="4 4" opacity="0.6" />}
+        <circle cx={x(last)} cy={y(endV)} r="3" fill="var(--accent)" />
+        {sel && <>
+          <line x1={x(pick)} x2={x(pick)} y1={P} y2={H - P} stroke="var(--muted, #999)" strokeWidth="0.8" />
+          <circle cx={x(pick)} cy={y(sel.usd)} r="3.5" fill="var(--accent)" stroke="#fff" strokeWidth="1" />
+        </>}
+      </svg>
+      <div className="row" style={{ justifyContent: 'space-between', marginTop: 4, flexWrap: 'nowrap', gap: 8 }}>
+        <span className="muted2">{sel ? `${dm(sel.day)}${sel.start ? ' (пополнение)' : ''}: ${usd(sel.usd)}` : `${dm(s.pts[0].day)}: ${usd(s.pts[0].usd)}`}</span>
+        <span className="muted2" style={{ textAlign: 'right' }}>
+          {zeroDay ? `кончится около ${dm(zeroDay)}` : 'расхода нет'} · <span style={{ color: 'var(--bad)' }}>- - порог {usd(budget.threshold_usd)}</span>
+        </span>
+      </div>
+    </>
+  )
+}
+
 function Split({ title, rows }) {
   if (!rows?.length) return null
   return (
@@ -137,7 +209,9 @@ export default function ClaudeUsage() {
               Пополнение старше истории Anthropic (год, не раньше 2026) — расход посчитан не весь. Впишите свежее.
             </div>
           )}
-          <Bars days={d.days.slice(-30)} />
+          {/* С пополнением — линия остатка и прогноз (столбики расхода ничего не
+              говорили о главном: сколько осталось и когда кончится) */}
+          {d.budget && b ? <BalanceChart days={d.days} budget={d.budget} balance={b} /> : <Bars days={d.days.slice(-30)} />}
           <Split title="По моделям, этот месяц" rows={d.month.by_model} />
           <Split title="По ключам API, этот месяц" rows={d.month.by_key} />
           <div className="muted2" style={{ marginTop: 8 }}>Anthropic отдаёт расход с задержкой до суток — «вчера» утром бывает неполным.</div>
