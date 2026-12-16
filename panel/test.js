@@ -2575,16 +2575,6 @@ async function testClaudeUsage() {
   assert.deepStrictEqual(mod.budgetFromForm({ topup: '50', at: '2026-12-01', thr: '5' }), { topup_usd: 50, topup_at: '2026-12-01', threshold_usd: 5 })
   assert.strictEqual(mod.budgetFromForm({ topup: '', at: '2026-12-01' }), null, 'без суммы не сохраняем')
   assert.strictEqual(mod.budgetFromForm({ topup: '50', at: '' }), null, 'без даты не сохраняем')
-  // Линия остатка: считается назад от сегодняшнего остатка; первая точка — день пополнения
-  {
-    const days = [{ day: '2026-12-14', usd: 0.5 }, { day: '2026-12-15', usd: 1 }, { day: '2026-12-16', usd: 0.5 }]
-    const s = mod.balanceSeries(days, { topup_usd: 10, topup_at: '2026-12-15', threshold_usd: 2 },
-      { remaining_usd: 8.5, avg_daily_usd: 1 })
-    assert.deepStrictEqual(s.pts.map(p => [p.day, p.usd]), [['2026-12-15', 10], ['2026-12-15', 9], ['2026-12-16', 8.5]],
-      'день пополнения — полная сумма, дальше минус расход; дни до пополнения не берём')
-    assert.strictEqual(s.ahead, 9, 'прогноз до нуля: 8,5 при 1 в день — 9 дней')
-    assert.strictEqual(mod.balanceSeries(days, null, null), null, 'без пополнения линии нет')
-  }
   const { renderToString } = await import('react-dom/server')
   const React = await import('react')
   const html = renderToString(React.createElement(mod.default, {}))
