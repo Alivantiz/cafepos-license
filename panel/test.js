@@ -2350,17 +2350,21 @@ async function testPointGrouping() {
 // открытии, показывает, что уже стоит на кассах, и проверяет правку вендора
 // до облака — чтобы ответить по-человечески сразу.
 async function testTechcards() {
-  const { techcardTpl } = await import('./public/_worker.js')
-  assert.ok(techcardTpl({ name: 'П', section: 'Горячее', lines: [{ product: 'Рис', qty: 1, unit: 'г' }] }).error, 'название из одной буквы — отказ')
-  assert.match(techcardTpl({ name: 'Плов', lines: [{ product: 'Рис', qty: 1, unit: 'г' }] }).error, /раздел/, 'без раздела — отказ: по нему касса заводит категорию')
-  assert.match(techcardTpl({ name: 'Плов', section: 'Горячее', lines: [{ product: 'Рис', qty: 0, unit: 'г' }] }).error, /больше нуля/)
-  assert.match(techcardTpl({ name: 'Плов', section: 'Горячее', lines: [{ product: 'Рис', qty: 1, unit: 'кг' }] }).error, /г, мл или шт/)
+  const { techcardTpl, TC_BUCKETS } = await import('./public/_worker.js')
+  // Граммов нет: строка — продукт, единица, корзина «сколько примерно»
+  assert.ok(techcardTpl({ name: 'П', section: 'Горячее', lines: [{ product: 'Рис', unit: 'г', b: '60-100' }] }).error, 'название из одной буквы — отказ')
+  assert.match(techcardTpl({ name: 'Плов', lines: [{ product: 'Рис', unit: 'г', b: '60-100' }] }).error, /раздел/, 'без раздела — отказ: по нему касса заводит категорию')
+  assert.match(techcardTpl({ name: 'Плов', section: 'Горячее', lines: [{ product: 'Рис', unit: 'г' }] }).error, /сколько примерно/, 'без корзины — отказ')
+  assert.match(techcardTpl({ name: 'Плов', section: 'Горячее', lines: [{ product: 'Рис', qty: 100, unit: 'г' }] }).error, /сколько примерно/, 'граммы вместо корзины — отказ')
+  assert.match(techcardTpl({ name: 'Плов', section: 'Горячее', lines: [{ product: 'Яйцо', unit: 'шт', b: '60-100' }] }).error, /сколько примерно/, 'корзина чужой единицы — отказ')
+  assert.match(techcardTpl({ name: 'Плов', section: 'Горячее', lines: [{ product: 'Рис', unit: 'кг', b: '0-10' }] }).error, /г, мл или шт/)
   assert.match(techcardTpl({ name: 'Плов', section: 'Горячее', lines: [] }).error, /нет ни одного/)
-  assert.deepStrictEqual(techcardTpl({ name: ' Плов ', section: 'Горячее', out_qty: '350', cook_min: '',
-    lines: [{ product: 'Рис', qty: '100,5', unit: 'г' }, { product: 'Тесто', qty: 60, unit: 'г', prep: true }] }).tpl,
-  { name: 'Плов', section: 'Горячее', out_qty: 350, cook_min: null,
-    lines: [{ product: 'Рис', qty: 100.5, unit: 'г' }, { product: 'Тесто', qty: 60, unit: 'г', prep: true }] },
-  'запятая в граммах, пустое время, пометка заготовки')
+  assert.match(techcardTpl({ name: 'Плов', section: 'Горячее', out_b: '350', lines: [{ product: 'Рис', unit: 'г', b: '60-100' }] }).error, /Выход/)
+  assert.deepStrictEqual(techcardTpl({ name: ' Плов ', section: 'Горячее', out_b: '200-400', cook_min: '',
+    lines: [{ product: 'Рис', unit: 'г', b: '60-100', qty: 100 }, { product: 'Тесто', unit: 'г', b: '30-60', prep: true }] }).tpl,
+  { name: 'Плов', section: 'Горячее', out_b: '200-400', cook_min: null,
+    lines: [{ product: 'Рис', unit: 'г', b: '60-100' }, { product: 'Тесто', unit: 'г', b: '30-60', prep: true }] },
+  'корзина вместо граммов (лишние граммы не уходят), пустое время, пометка заготовки')
 
   const tmp = path.join(os.tmpdir(), 'imag_panel_tc_test_' + Date.now() + '.mjs')
   fs.copyFileSync(WORKER_PATH, tmp)
@@ -2393,10 +2397,14 @@ async function testTechcards() {
       asked.push((init?.method || 'GET') + ' ' + u)
       if (u.includes('/rpc/mon_tc_rebuild')) return new Response('2', { status: 200 })
       if (u.includes('/mon_tc_review')) return new Response(JSON.stringify([{ kind: 'dish', grp: 'плов', name: 'плов', points: 4, lines: [] }]), { status: 200 })
-      if (u.includes('/mon_tc_templates')) return new Response(JSON.stringify([{ kind: 'dish', grp: 'плов', name: 'Плов', version: 2 }]), { status: 200 })
+      if (u.includes('/mon_tc_templates')) {
+        assert.match(u, /select=[^&]*\bout_b\b/, 'шаблон на кассах — с корзиной выхода')
+        return new Response(JSON.stringify([{ kind: 'dish', grp: 'плов', name: 'Плов', version: 2 }]), { status: 200 })
+      }
       if (u.includes('/rpc/mon_tc_approve')) {
         const b = JSON.parse(init.body)
         assert.deepStrictEqual(Object.keys(b), ['p_kind', 'p_grp', 'p_tpl'])
+        assert.deepStrictEqual(b.p_tpl.lines, [{ product: 'Рис', unit: 'г', b: '60-100' }], 'в облако — корзина, не граммы')
         return new Response('3', { status: 200 })
       }
       if (u.includes('/rpc/mon_tc_reject')) return new Response('"not_found"', { status: 200 })
@@ -2410,7 +2418,7 @@ async function testTechcards() {
     assert.deepStrictEqual(await (await call('/api/techcards/list', { countOnly: true })).json(), { total: 2 }, 'счётчик — без чтения очереди')
 
     const ok = await call('/api/techcards/approve', { kind: 'dish', grp: 'плов',
-      tpl: { name: 'Плов', section: 'Горячее', lines: [{ product: 'Рис', qty: 100, unit: 'г' }] } })
+      tpl: { name: 'Плов', section: 'Горячее', lines: [{ product: 'Рис', unit: 'г', b: '60-100' }] } })
     assert.deepStrictEqual(await ok.json(), { ok: true, version: 3 })
     assert.strictEqual((await call('/api/techcards/reject', { kind: 'dish', grp: 'плов' })).status, 404, 'свода уже нет — 404')
 
@@ -2446,11 +2454,19 @@ async function testTechcards() {
 
     // Отказ самой функции — её текстом
     global.fetch = async () => new Response(JSON.stringify({ code: 'P0001', message: 'Свода «плов» нет — обновите очередь' }), { status: 400 })
-    const gone = await call('/api/techcards/approve', { kind: 'dish', grp: 'плов', tpl: { name: 'Плов', section: 'Горячее', lines: [{ product: 'Рис', qty: 1, unit: 'г' }] } })
+    const gone = await call('/api/techcards/approve', { kind: 'dish', grp: 'плов', tpl: { name: 'Плов', section: 'Горячее', lines: [{ product: 'Рис', unit: 'г', b: '0-10' }] } })
     assert.strictEqual((await gone.json()).error, 'Свода «плов» нет — обновите очередь')
+
+    // SQL прежнего формата (нет колонки out_b) — подсказка повторить схему
+    global.fetch = async (url) => (String(url).includes('/rpc/mon_tc_rebuild') ? new Response('1', { status: 200 })
+      : String(url).includes('/mon_tc_review') ? new Response('[]', { status: 200 })
+        : new Response(JSON.stringify({ code: '42703', message: 'column mon_tc_templates.out_b does not exist' }), { status: 400 }))
+    const old = await call('/api/techcards/list', {})
+    assert.strictEqual(old.status, 502)
+    assert.match((await old.json()).error, /повторно выполните supabase\/techcards-schema\.sql/)
   } finally { global.fetch = real }
 
-  // Карточка свода: медианы в черновике, названия — от прошлой правки вендора
+  // Карточка свода: корзины в черновике, названия — от прошлой правки вендора
   const esbuild = await import('esbuild')
   const out = path.join(__dirname, '.techcards-render-test.mjs')
   await esbuild.build({
@@ -2460,19 +2476,33 @@ async function testTechcards() {
   })
   const mod = await import(pathToFileURL(out).href)
   fs.unlinkSync(out)
-  const r = { kind: 'dish', grp: 'плов', name: 'плов', points: 5, decided_points: 4, out_qty: 350, cook_min: 4, status: 'pending',
-    lines: [{ key: 'рис', product: 'рис девзира', unit: 'г', median: 102.5, min: 90, max: 120, points: 5, prep: false },
-            { key: 'тесто', product: 'тесто', unit: 'г', median: 60, min: 60, max: 60, points: 3, prep: true }],
-    template: { name: 'Плов', section: 'Горячее', version: 2, points: 4, approved_at: '2026-12-10T00:00:00Z', lines: [{ product: 'Рис девзира (лазер)', qty: 100, unit: 'г' }] } }
+  assert.deepStrictEqual(mod.TC_BUCKETS, TC_BUCKETS, 'корзины вкладки — те же, что проверяет сервер')
+  assert.deepStrictEqual(['0-10', '60-100', '400+'].map(b => mod.bucketText(b, 'г')), ['до 10 г', '60–100 г', 'больше 400 г'])
+  assert.deepStrictEqual(['1', '2-3', '4+'].map(b => mod.bucketText(b, 'шт')), ['1 шт', '2–3 шт', 'от 4 шт'])
+  assert.strictEqual(mod.bucketText('2-3', 'г'), '', 'корзина чужой единицы — пусто')
+  const r = { kind: 'dish', grp: 'плов', name: 'плов', points: 5, decided_points: 4, out_qty: null, out_b: '200-400', cook_min: 5, status: 'pending',
+    lines: [{ key: 'рис', product: 'рис девзира', unit: 'г', b: '60-100', b_points: 4, points: 5, prep: false },
+            { key: 'тесто', product: 'тесто', unit: 'г', b: '30-60', b_points: 2, points: 3, prep: true }],
+    template: { name: 'Плов', section: 'Горячее', version: 2, points: 4, approved_at: '2026-12-10T00:00:00Z', lines: [{ product: 'Рис девзира (лазер)', unit: 'г', b: '60-100' }] } }
   const d = mod.draftOf(r)
   assert.strictEqual(d.name, 'Плов')
   assert.strictEqual(d.section, 'Горячее')
-  assert.deepStrictEqual(d.lines.map(l => [l.product, l.qty, l.prep]), [['Рис девзира', '102,5', false], ['Тесто', '60', true]])
+  assert.strictEqual(d.out_b, '200-400')
+  assert.deepStrictEqual(d.lines.map(l => [l.product, l.b, l.prep]), [['Рис девзира', '60-100', false], ['Тесто', '30-60', true]])
+  assert.strictEqual(mod.lineNote(d.lines[0], r.points), 'обычно 60–100 г · у 4 из 5 кафе')
+  assert.strictEqual(mod.lineNote(d.lines[1], r.points), 'заготовка · обычно 30–60 г · у 2 из 5 кафе · продукт есть у 3')
   const { renderToString } = await import('react-dom/server')
   const React = await import('react')
   globalThis.location = { hash: '#/techcards', href: 'https://x.test/#/techcards' }
   const html = renderToString(React.createElement(mod.default, {}))
   assert.ok(html.includes('Загрузка'), 'вкладка рисуется до ответа сервера')
+  // Карточка: продукт, «обычно 60–100 г · у 4 из 5 кафе», выбор корзины; граммов нет
+  const card = renderToString(React.createElement(mod.TechcardCard, { r, tab: 'pending', onDone: () => {} }))
+  assert.ok(card.includes('обычно 60–100 г · у 4 из 5 кафе'), 'под продуктом — корзина и у скольких кафе')
+  assert.ok(card.includes('Сколько примерно, г'), 'корзину можно поправить')
+  assert.match(card, /<option value="60-100" selected="">60–100 г<\/option>/, 'выбрана корзина свода')
+  assert.ok(card.includes('Убрать строку'), 'строку можно убрать')
+  assert.ok(!/медиан|\b102\b/.test(card), 'граммов и медиан нет')
   console.log('каталог техкарт: OK')
 }
 

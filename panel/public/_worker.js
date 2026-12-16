@@ -50,6 +50,11 @@ async function sqlHint(res, cols) {
 // ── Общий каталог техкарт ─────────────────────────────────────────────
 export const TC_STATUSES = ['pending', 'approved', 'rejected']
 export const TC_UNITS = ['г', 'мл', 'шт']
+// Граммы — секрет кафе (решение владельца 16.12.2026): в облаке и здесь только
+// «сколько примерно». Корзины — как mon_tc_buckets облака и shared/techcard.ts
+// кассы (и TC_BUCKETS вкладки, test.js сверяет).
+const TC_WEIGHT = ['0-10', '10-30', '30-60', '60-100', '100-200', '200-400', '400+']
+export const TC_BUCKETS = { 'г': TC_WEIGHT, 'мл': TC_WEIGHT, 'шт': ['1', '2-3', '4+'] }
 
 // Правка вендора перед одобрением → шаблон для mon_tc_approve. Облако
 // проверяет то же самое, здесь — чтобы ответить по-человечески сразу.
@@ -63,19 +68,18 @@ export function techcardTpl(t) {
   const lines = []
   for (const l of Array.isArray(t?.lines) ? t.lines : []) {
     const product = String(l?.product ?? '').trim()
-    const qty = Math.round(Number(String(l?.qty ?? '').replace(',', '.')) * 100) / 100
     if (!product) return { error: 'Пустое название продукта' }
-    if (!(qty > 0 && qty < 100000)) return { error: `«${product}»: количество должно быть больше нуля` }
     if (!TC_UNITS.includes(l?.unit)) return { error: `«${product}»: единица — г, мл или шт` }
-    lines.push({ product, qty, unit: l.unit, ...(l.prep ? { prep: true } : {}) })
+    const b = String(l?.b ?? '')
+    if (!TC_BUCKETS[l.unit].includes(b)) return { error: `«${product}»: выберите, сколько примерно` }
+    lines.push({ product, unit: l.unit, b, ...(l.prep ? { prep: true } : {}) })
   }
   if (!lines.length) return { error: 'В составе нет ни одного продукта' }
-  const num = (v) => (v === '' || v == null ? null : Number(String(v).replace(',', '.')))
-  const out = num(t?.out_qty)
-  if (out != null && !(out > 0 && out < 100000)) return { error: 'Выход — больше нуля' }
-  const cook = num(t?.cook_min)
+  const outB = t?.out_b == null || t.out_b === '' ? null : String(t.out_b)
+  if (outB != null && !TC_BUCKETS['г'].includes(outB)) return { error: 'Выход — выберите из списка' }
+  const cook = t?.cook_min === '' || t?.cook_min == null ? null : Number(String(t.cook_min).replace(',', '.'))
   if (cook != null && !(cook >= 0 && cook <= 600)) return { error: 'Время — от 0 до 600 минут' }
-  return { tpl: { name, section, out_qty: out, cook_min: cook == null ? null : Math.round(cook), lines } }
+  return { tpl: { name, section, out_b: outB, cook_min: cook == null ? null : Math.round(cook), lines } }
 }
 
 // ── Реквизиты оплаты лицензии ─────────────────────────────────────────
@@ -2391,9 +2395,10 @@ export default {
 
       // --- Вкладка «Техкарты»: общий каталог техкарт (проект монитора) ---
       // Кассы анонимно присылают свои техкарты; облако сводит блюда, которые
-      // прислали 3 и больше точек (медиана брутто по продукту, который есть хотя
-      // бы у половины). Вендор правит и одобряет — на кассы уходит только
-      // одобренное. SQL — supabase/techcards-schema.sql репозитория кассы.
+      // прислали 3 и больше точек (по продукту, который есть хотя бы у
+      // половины, — самая частая корзина «сколько примерно»; граммов в облаке
+      // нет). Вендор правит и одобряет — на кассы уходит только одобренное.
+      // SQL — supabase/techcards-schema.sql репозитория кассы.
       if (pathname.startsWith('/api/techcards/')) {
         const db2 = sb2(env)
         if (!db2.url || !env.MONITOR_SUPABASE_SERVICE_ROLE_KEY) {
@@ -2407,13 +2412,17 @@ export default {
           if (r.status === 404 || /PGRST202|Could not find the function/.test(text)) {
             return 'В облаке нет каталога техкарт — выполните supabase/techcards-schema.sql (репозиторий кассы) в проекте монитора'
           }
+          // Колонки out_b нет — в облаке каталог прежнего формата (с граммами)
+          if (/42703|out_b/.test(text)) {
+            return 'В облаке каталог техкарт прежнего формата — повторно выполните supabase/techcards-schema.sql (репозиторий кассы) в проекте монитора'
+          }
           // Отказ самой функции (raise exception) — уже человеческим текстом
           try { const m = JSON.parse(text)?.message; if (m) return m } catch { /* не JSON */ }
           return `Supabase: ${r.status} ${text}`
         }
 
         // Список и счётчик. Свод пересчитывается на каждом открытии: присланного
-        // немного, а без пересчёта вкладка показывала бы вчерашние медианы.
+        // немного, а без пересчёта вкладка показывала бы вчерашний свод.
         if (pathname === '/api/techcards/list') {
           const { status, countOnly } = await request.json().catch(() => ({}))
           const st = TC_STATUSES.includes(status) ? status : 'pending'
@@ -2426,7 +2435,7 @@ export default {
           if (!r.ok) return json({ error: await tcError(r) }, 502)
           const rows = await r.json()
           // Что уже стоит на кассах: версия и правка вендора — от неё и начинаем
-          const t = await sbFetch(`${db2.url}/rest/v1/mon_tc_templates?select=kind,grp,name,section,out_qty,cook_min,lines,points,version,approved_at&limit=2000`,
+          const t = await sbFetch(`${db2.url}/rest/v1/mon_tc_templates?select=kind,grp,name,section,out_qty,out_b,cook_min,lines,points,version,approved_at&limit=2000`,
             { headers: db2.headers })
           if (!t.ok) return json({ error: await tcError(t) }, 502)
           const by = new Map((await t.json()).map(x => [x.kind + '|' + x.grp, x]))
