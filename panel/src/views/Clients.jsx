@@ -5,7 +5,7 @@
 // у заголовка экрана (App).
 import { useMemo, useState } from 'react'
 import { daysLeft, daysAgo, fmtDate, money, agoText, isLive, useApi, plural } from '../api'
-import { Tag, Spark, calendar, Modal, Icon, SearchBox, tail } from '../ui'
+import { Spark, calendar, Modal, Icon, SearchBox, tail } from '../ui'
 import Cloud from './Cloud'
 import { groupByPoint, searchText } from '../points'
 import { trialState, TRIAL_ORDER } from './Trials'
@@ -112,10 +112,13 @@ export default function Clients({ data, onOpen, cities, filter, setFilter, openS
     })
   }, [all, q, filter, city, sort])
 
-  const th = (col, label, num) => (
-    <th className={'sortable' + (num ? ' num' : '')} onClick={() =>
-      setSort(s => s.col === col ? { col, dir: s.dir === 'asc' ? 'desc' : 'asc' } : { col, dir: 'desc' })}>
-      {label}{sort.col === col ? (sort.dir === 'asc' ? ' ↑' : ' ↓') : ''}
+  // Направление сортировки — значком, а не стрелкой-символом: «↓» из шрифта
+  // на разных Windows рисовался по-разному.
+  const th = (col, label, num, cls = '') => (
+    <th className={'sortable' + (num ? ' num' : '') + (sort.col === col ? ' sorted' : '') + cls} onClick={() =>
+      setSort(s => s.col === col ? { col, dir: s.dir === 'asc' ? 'desc' : 'asc' } : { col, dir: 'desc' })}
+      aria-sort={sort.col === col ? (sort.dir === 'asc' ? 'ascending' : 'descending') : undefined}>
+      {label}{sort.col === col && <span className={'sortico' + (sort.dir === 'asc' ? ' up' : '')}>{Icon.chevDown}</span>}
     </th>
   )
   const compact = !!openSubject
@@ -156,18 +159,18 @@ export default function Clients({ data, onOpen, cities, filter, setFilter, openS
           {!rows.length && <div className="empty">Никого не нашлось</div>}
         </div>
       ) : (
-        <div className="card" style={{ padding: '14px 4px 4px', marginTop: 16 }}>
+        <div className="card tcard" style={{ marginTop: 16 }}>
           <div className="tablewrap">
-            <table>
+            <table className="rows">
               <thead>
                 <tr>
                   {th('name', 'Клиент')}
-                  <th>Статус</th>
+                  {!compact && th('expires', 'Срок')}
                   {th('revenue7', 'Выручка 7 дн', true)}
-                  {!compact && <th className="num">Динамика</th>}
-                  {!compact && th('avgCheck', 'Средний чек', true)}
-                  {th('sale', compact ? 'Продажа' : 'Последняя продажа', true)}
-                  {!compact && <th className="num">Касс</th>}
+                  {!compact && <th className="num opt2">Динамика</th>}
+                  {!compact && th('avgCheck', 'Средний чек', true, ' opt')}
+                  {th('sale', 'Продажа', true)}
+                  {!compact && <th className="num opt">Касс</th>}
                 </tr>
               </thead>
               <tbody>
@@ -186,13 +189,6 @@ export default function Clients({ data, onOpen, cities, filter, setFilter, openS
 }
 
 const grow = (c) => c.prevRevenue7 > 0 ? Math.round((c.revenue7 - c.prevRevenue7) / c.prevRevenue7 * 100) : null
-// Тренд — знаком и цветом: зелёный и красный без «▲▼» при дальтонизме не различить.
-const Trend = ({ c }) => {
-  const g = grow(c)
-  return g === null ? null
-    : <span style={{ color: g >= 0 ? 'var(--ok)' : 'var(--bad)' }}>{g >= 0 ? '▲' : '▼'}{Math.abs(g)}%</span>
-}
-
 // Плашка-буква: первая буква названия в кавычках («Арман» → А) — по ней
 // глаз находит заведение быстрее, чем по слову «Кофейня» у половины списка.
 const letter = (name) => {
@@ -230,6 +226,12 @@ function ClientRow({ c, onOpen, sub, nested }) {
   )
 }
 
+// Сколько осталось пробе — цветом, только когда пора звонить.
+const trialLeft = (s) => s.key === 'hot' || s.key === 'live'
+  ? (s.left != null ? <span className={s.left <= 3 ? 't-amber' : ''}>ещё {s.left} дн</span> : null)
+  : s.key === 'lapsed' ? <span className="t-red">истекла, открывают</span>
+    : s.key === 'dead' ? 'истекла' : s.key === 'quiet' ? `молчит ${s.seenAgo} дн` : null
+
 // Пробная установка: главный признак «готов платить» — чеки за неделю.
 // Кнопок в строке нет: звонок и выпуск лицензии — в карточке. Справа зелёное
 // «торгует», если касса уже продаёт.
@@ -239,10 +241,7 @@ function TrialRow({ c, onOpen }) {
   const hot = n > 0
   // Название — из заявки на активацию: по хвосту кода не вспомнить, с кем говорил.
   const name = c.shop || `Без названия ${tail(c.machine_id)}`
-  const left = s.key === 'hot' || s.key === 'live'
-    ? (s.left != null ? <span className={s.left <= 3 ? 't-amber' : ''}>ещё {s.left} дн</span> : null)
-    : s.key === 'lapsed' ? <span className="t-red">истекла, открывают</span>
-      : s.key === 'dead' ? 'истекла' : s.key === 'quiet' ? `молчит ${s.seenAgo} дн` : null
+  const left = trialLeft(s)
   return (
     <button className="lr" onClick={() => onOpen(c)}>
       <span className="tile mono" aria-hidden="true">{c.shop ? letter(c.shop) : '…'}</span>
@@ -265,48 +264,55 @@ function PointRows({ c, open, onToggle, onOpen, compact, openSubject }) {
   return (
     <>
       <Row c={c} onOpen={onToggle} compact={compact} sub={
-        <>{c.contact ? c.contact + ' · ' : ''}{open ? '▾' : '▸'} точка · {n} {plural(n, ['касса', 'кассы', 'касс'])}</>
+        <>{c.city ? c.city + ' · ' : ''}{n} {plural(n, ['касса', 'кассы', 'касс'])}{' '}
+          <span className={'chev fold' + (open ? ' open' : '')}>{Icon.chevDown}</span></>
       } />
       {open && c.members.map(m => <Row key={m.subject} c={m} onOpen={onOpen} nested compact={compact} on={m.subject === openSubject} />)}
     </>
   )
 }
 
+// Строка таблицы на компьютере — та же система, что строка на телефоне: имя
+// крупно, под ним город и срок; цветом только то, что требует действия
+// (срок на исходе, истекла, молчит). Плашки с точкой здесь были последним
+// местом старого стиля.
 function Row({ c, onOpen, sub, nested, compact, on }) {
-  const s = status(c)
+  const s = status(c, true)
   const stale = (daysAgo(c.last_sale_at) ?? 99) >= 3
+  const g = grow(c)
+  const name = c.customer || c.shop || (c.kind === 'trial' ? `Без названия ${tail(c.machine_id)}` : c.machine_id || c.subject)
+  const tone = s.tone === 'bad' ? 't-red' : s.tone === 'warn' ? 't-amber' : ''
+  const left = c.kind === 'trial' ? trialLeft(trialState(c)) : null
+  const term = c.kind === 'trial' ? <>проба{left && <> · {left}</>}</>
+    : <><span className={tone}>{s.text}</span>{!c.machine_id && c.kind !== 'point' ? ' · не активирована' : ''}</>
+  const where = !nested && (c.city || (!compact && c.contact))
+    ? [c.city, compact ? null : c.contact].filter(Boolean).join(' · ') : ''
+  const trend = g === null ? null : <span className="trend"><ArrowPct g={g} /></span>
   return (
-    <tr onClick={() => onOpen(c)} className={on ? 'on' : undefined}>
-      <td style={nested ? { paddingLeft: 32 } : undefined}>
-        <div className="name" style={nested ? { fontWeight: 400 } : undefined}>
-          {c.customer || c.shop || (c.kind === 'trial' ? `Без названия ${tail(c.machine_id)}` : c.machine_id || c.subject)}</div>
-        {!compact && <div className="muted2">
-          {sub ?? <>
-            {c.contact && !nested ? c.contact + ' · ' : ''}
-            {c.kind === 'trial' ? 'пробная установка' : (c.machine_id ? 'активирована' : 'не активирована')}
-          </>}
-        </div>}
+    <tr onClick={() => onOpen(c)} className={(on ? 'on' : '') + (nested ? ' nested' : '') || undefined}
+      aria-selected={on || undefined}>
+      <td className="namecol">
+        <div className="t" title={name}>{name}</div>
+        {/* Сжатая таблица (карточка открыта справа) теряет колонку «Срок» —
+            срок переезжает в подпись под именем, как на телефоне. */}
+        <div className="m">{sub ?? (compact ? <>{where ? where + ' · ' : ''}{term}</> : (where || (nested ? 'касса точки' : '—')))}</div>
       </td>
-      <td><Tag tone={s.tone}>{s.text}</Tag></td>
-      {/* Телеметрия приходит только с версий, где она есть. Пустой график —
-          это «нечего показать», и так и надо писать, а не рисовать ноль. */}
-      {!c.telemetry ? (
-        <td colSpan={compact ? 2 : 5} className="muted2">данных нет — касса на старой версии</td>
-      ) : (
-        <>
-          <td className="num" style={{ whiteSpace: 'nowrap' }}>
-            {money(c.revenue7, !compact)}{compact && grow(c) !== null && <> <Trend c={c} /></>}</td>
-          {!compact && <td className="num">
-            <div className="row" style={{ justifyContent: 'flex-end', gap: 6, flexWrap: 'nowrap' }}>
-              <span className="muted2"><Trend c={c} /></span>
-              <Spark days={calendar(c.days, 30)} />
-            </div>
-          </td>}
-          {!compact && <td className="num">{c.avgCheck ? money(c.avgCheck) : '—'}</td>}
-          <td className="num" style={stale ? { color: 'var(--bad)' } : undefined}>{agoText(c.last_sale_at, c.telemetry ? 'продаж не было' : 'связи не было')}</td>
-          {!compact && <td className="num muted">{nested ? '' : (c.registers ?? '—')}</td>}
-        </>
-      )}
+      {!compact && <td className="nw">{term}</td>}
+      {/* Телеметрия приходит только с версий, где она есть: «нет данных» —
+          серым в колонке выручки, а не ноль и не строка через всю таблицу. */}
+      <td className="num">
+        {c.telemetry ? <div className="v">{money(c.revenue7, !compact)}</div> : <div className="m">нет данных</div>}
+        {compact && c.telemetry && trend && <div className="m">{trend}</div>}
+      </td>
+      {!compact && <td className="num opt2">
+        {c.telemetry && <div className="dyn">{trend}<Spark days={calendar(c.days, 30)} /></div>}
+      </td>}
+      {!compact && <td className="num opt">{c.telemetry && c.avgCheck ? money(c.avgCheck) : <span className="m">—</span>}</td>}
+      <td className="num">
+        {!c.telemetry ? <span className="m">—</span>
+          : <span className={stale ? 't-red' : ''}>{stale && c.last_sale_at ? `молчит ${daysAgo(c.last_sale_at)} дн` : agoText(c.last_sale_at, 'продаж не было')}</span>}
+      </td>
+      {!compact && <td className="num opt"><span className="m">{nested ? '' : (c.registers ?? '—')}</span></td>}
     </tr>
   )
 }

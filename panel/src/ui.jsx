@@ -336,6 +336,7 @@ export const Icon = {
   cloud: <S><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" /></S>,
   up: <S><path d="M7 17 17 7M8 7h9v9" /></S>,
   down: <S><path d="M7 7l10 10M17 8v9H8" /></S>,
+  similar: <S><path d="m12 3 9 4.5-9 4.5-9-4.5Z" /><path d="m3 12 9 4.5 9-4.5" /><path d="m3 16.5 9 4.5 9-4.5" /></S>,
   settings: <S><path d="M4 8h9M17 8h3M4 16h3M11 16h9" /><circle cx="15" cy="8" r="2.2" /><circle cx="9" cy="16" r="2.2" /></S>,
 }
 

@@ -490,6 +490,9 @@ a.tag { color: var(--accent); text-decoration: none; }
 /* Город — системный выбор внутри капсулы */
 .chip select { background: transparent; border: 0; padding: 0; color: inherit; width: auto; height: auto; font: inherit; appearance: none; -webkit-appearance: none; cursor: pointer; }
 .chips + .list, .tools + .list, .chips + .tools, .tools + .chips { margin-top: 14px; }
+/* На компьютере ленте некуда уезжать: капсулы переносятся на вторую строку,
+   а не обрезаются краем колонки (у списка рядом с карточкой это «Город»). */
+@media (min-width: 861px) { .chips { flex-wrap: wrap; overflow-x: visible; margin: 0; padding: 2px 0 4px; } }
 /* Строка над списком: «1 284 новых … Выбрать» */
 .lh { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin: 16px 0 8px;
   font-size: 15px; color: var(--label-2); font-variant-numeric: tabular-nums; }
@@ -519,6 +522,41 @@ table.dense td { padding: 8px 10px; }
 table.dense th { padding: 0 10px 8px; }
 table.dense .acts { display: flex; gap: 6px; justify-content: flex-end; }
 .spark { width: 84px; height: 22px; display: block; }
+
+/* Таблица-список (Клиенты на компьютере) — та же система, что строки на
+   телефоне: имя 17, подпись 15 серым, цифры 17; цвет — только у того, что
+   горит. Колонка имени забирает всю свободную ширину и обрезается
+   многоточием, остальные — по содержимому: колонки ровные на любой ширине. */
+.tcard { padding: 4px 0 0; overflow: hidden; }
+table.rows th { padding: 10px 16px 8px; }
+table.rows th.sorted { color: var(--label); }
+.sortico { display: inline-flex; margin-left: 3px; vertical-align: -2px; }
+.sortico svg { width: 13px; height: 13px; stroke-width: 2.6; }
+.sortico.up svg { transform: rotate(180deg); }
+table.rows td { padding: 11px 16px; white-space: nowrap; }
+table.rows td.namecol { width: 100%; max-width: 0; min-width: 240px; }
+/* Липкая первая колонка тут не нужна (вбок таблица не едет), а линию
+   над подсвеченной строкой она рисовала другим тоном. */
+table.rows th:first-child, table.rows td:first-child { position: static; }
+/* Узкий компьютер: средний чек и число касс — в карточке, имя важнее */
+@media (max-width: 1399px) { table.rows .opt { display: none; } }
+@media (max-width: 1179px) { table.rows .opt2 { display: none; } }
+table.rows .t { font-size: 17px; font-weight: 600; letter-spacing: -.012em; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; }
+table.rows .m { font-size: 15px; color: var(--label-2); line-height: 1.3; overflow: hidden; text-overflow: ellipsis; }
+table.rows .t + .m, table.rows .v + .m { margin-top: 2px; }
+table.rows .v { font-size: 17px; font-weight: 600; letter-spacing: -.012em; }
+table.rows tr.nested td.namecol { padding-left: 34px; }
+table.rows tr.nested .t { font-weight: 500; }
+table.rows .trend { display: inline-flex; align-items: center; gap: 2px; color: var(--label-2); }
+table.rows .trend svg { width: 13px; height: 13px; stroke-width: 2.6; }
+table.rows .dyn { display: flex; align-items: center; justify-content: flex-end; gap: 10px; }
+table.rows .chev.fold { vertical-align: -3px; }
+table.rows .chev.fold svg { width: 15px; height: 15px; stroke-width: 2.6; }
+table.rows .chev.fold.open svg { transform: rotate(180deg); }
+table.rows tbody tr:hover td { background: linear-gradient(var(--pressed), var(--pressed)) var(--surface); }
+/* Открытая справа карточка — её строка подсвечена акцентом и полосой слева */
+table.rows tr.on td, table.rows tr.on:hover td { background: linear-gradient(var(--accent-tint), var(--accent-tint)) var(--surface); }
+table.rows tr.on td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 
 /* ── Тосты ────────────────────────────────────────────────────────── */
 .toasts { position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 8px; z-index: 60; }
@@ -718,13 +756,36 @@ details.fold > .fold-body { padding: 0 16px 16px; display: flex; flex-direction:
 .sum-grid { display: grid; gap: 0 24px; grid-template-columns: minmax(0, 1fr); }
 @media (min-width: 1100px) { .sum-grid.two { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; } }
 
-/* Клиенты на компьютере: карточка справа, список остаётся. */
+/* Клиенты на компьютере: список и карточка — две колонки во всю высоту, у
+   каждой своя прокрутка (.has-split ставит App только на широком экране).
+   Прежде карточка липла сбоку внутри прокрутки страницы со своей полосой:
+   две полосы рядом, низ карточки обрезан, вверху — середина чужой карточки. */
 .split { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); }
-@media (min-width: 1100px) {
-  .split.open { grid-template-columns: minmax(0, 1fr) minmax(380px, 460px); align-items: start; }
-  .split.open > .pane { position: sticky; top: 0; max-height: calc(100vh - 80px); overflow-y: auto; overscroll-behavior: contain; }
+.main.has-split { overflow: hidden; padding: 0; display: flex; flex-direction: column; }
+.main.has-split > .split { flex: 1; min-height: 0; gap: 0; grid-template-rows: minmax(0, 1fr); }
+.main.has-split .split-list, .main.has-split .pane {
+  min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain;
+  scrollbar-width: thin; scrollbar-color: var(--label-3) transparent;
 }
-.pane { background: var(--bg); padding: 0 4px 16px; }
+.main.has-split .split-list { padding: 8px 28px 48px; }
+.main.has-split .split.open { grid-template-columns: minmax(0, 1fr) clamp(420px, 36%, 600px); }
+.main.has-split .split.open .split-list { padding-right: 12px; }
+.main.has-split .pane { padding: 8px 28px 48px 12px; }
+/* Имя клиента — вровень с «Клиенты», на ступень мельче: главный на экране
+   всё-таки список. */
+.side-head .ptitle { font-size: 28px; }
+.side-head .ib { margin-bottom: 1px; }
+
+/* На компьютере то же самое есть в боковом меню — кнопка в углу висела бы
+   одна посреди пустой шапки. */
+@media (min-width: 861px) { .only-narrow { display: none !important; } }
+/* Список из строк на широком экране не растягиваем на 1600px: время и
+   кнопка звонка уезжали от названия на другой край экрана. */
+@media (min-width: 861px) { .readable { max-width: 880px; } }
+/* Тёмная тема на компьютере: полосы прокрутки и флажки — тёмные. Без этого
+   Windows рисовал светло-серые полосы на чёрном. На телефоне полос нет, и
+   его вид не трогаем. */
+@media (min-width: 861px) { :root[data-theme='dark'] { color-scheme: dark; } }
 
 @media (prefers-reduced-motion: reduce) { .modal, .switch::after { transition: none; } }
 

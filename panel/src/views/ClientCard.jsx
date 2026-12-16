@@ -157,11 +157,20 @@ export default function ClientCard({ c, kaspiPhone, cities, onBack, onChanged, o
 
   return (
     <>
-      <div className="navback">
-        {!side ? <button className="topback" onClick={leave}>{Icon.back}Клиенты</button> : <span />}
-        {side && <button className="xbtn ib sm gray" onClick={leave} aria-label="Закрыть карточку" title="Закрыть">{Icon.x}</button>}
-      </div>
-      <h1 className="ptitle">{name}</h1>
+      {/* Справа от списка — имя в одной строке с крестиком, вровень с
+          заголовком «Клиенты»: пустая полоса под крестик съедала верх
+          колонки и вылезала за её край (горизонтальная прокрутка). */}
+      {side ? (
+        <div className="title-row side-head">
+          <h1 className="ptitle">{name}</h1>
+          <button className="ib sm gray" onClick={leave} aria-label="Закрыть карточку" title="Закрыть">{Icon.x}</button>
+        </div>
+      ) : <>
+        <div className="navback">
+          <button className="topback" onClick={leave}>{Icon.back}Клиенты</button>
+        </div>
+        <h1 className="ptitle">{name}</h1>
+      </>}
       {/* Город и телефон мелко под именем; звонят кнопкой ниже */}
       {(c.city || c.contact || c.hidden) && (
         <div className="sub">

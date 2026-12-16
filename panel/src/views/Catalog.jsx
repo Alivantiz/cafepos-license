@@ -607,10 +607,10 @@ export default function Catalog({ mode, narrow, onCounts, onReviewCount, onReloa
                           <td><RowPlate r={r} sim={sim} /></td>
                           <td>
                             <div className="acts">
-                              <button className="btn ghost sm" title="Похожие карточки в каталоге" aria-label="Похожие"
-                                onClick={e => { e.stopPropagation(); similar[k] ? setSimilar(s => { const n = { ...s }; delete n[k]; return n }) : loadSimilar(r) }}>≈</button>
-                              <button className="btn ghost sm" title="Править перед одобрением" aria-label="Править"
-                                onClick={e => { e.stopPropagation(); openEdit(r, true) }}>✎</button>
+                              <button className="ib sm gray" title="Похожие карточки в каталоге" aria-label="Похожие"
+                                onClick={e => { e.stopPropagation(); similar[k] ? setSimilar(s => { const n = { ...s }; delete n[k]; return n }) : loadSimilar(r) }}>{Icon.similar}</button>
+                              <button className="ib sm gray" title="Править перед одобрением" aria-label="Править"
+                                onClick={e => { e.stopPropagation(); openEdit(r, true) }}>{Icon.pencil}</button>
                               <button className="ib sm no" title="Удалить (D — в выбор)" aria-label="Удалить"
                                 onClick={e => { e.stopPropagation(); decide(r, 'reject') }}>{Icon.x}</button>
                               <button className="ib sm yes" title="Одобрить (A)" aria-label="Одобрить"

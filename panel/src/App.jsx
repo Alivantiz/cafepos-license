@@ -298,6 +298,42 @@ function Panel() {
   )
   // Карточка без списка: телефон и узкий экран — или пришли не из «Клиентов».
   const cardAlone = card && !(wide && view === 'clients')
+  // Клиенты на компьютере: список и карточка — две колонки во всю высоту, у
+  // каждой своя прокрутка. Раньше прокручивалась вся страница, а карточка
+  // липла сбоку со СВОЕЙ прокруткой: две полосы рядом, горизонтальная полоса,
+  // обрезанный низ. Заголовок «Клиенты» с «+» — над списком, не над карточкой.
+  const splitView = wide && view === 'clients' && !!data
+
+  // Крупный заголовок экрана, справа — его действие. Время загрузки и
+  // «Обновить» здесь не нужны: панель перечитывает себя при возврате к
+  // вкладке. Настройки — на «Сводке» (и в боковом меню на компьютере).
+  const head = (
+    <div className="pagehead">
+      <div className="title-row">
+        <h1 className="ptitle">{inGoods ? 'Товары' : LABELS[view] || groupOf(view).label}</h1>
+        <div className="acts" id="titleslot">
+          {view === 'summary' && (
+            <button className="ib md gray only-narrow" onClick={() => setSettings(true)}
+              aria-label="Настройки" title="Настройки"><SettingsIcon /></button>
+          )}
+          {view === 'clients' && (
+            <button className="ib md" onClick={() => setIssue({})} aria-label="Новая лицензия"
+              title="Новая лицензия">{Icon.plus}</button>
+          )}
+        </div>
+      </div>
+      {/* Очереди «Товаров» — капсулами со счётчиком работы */}
+      {inGoods && (
+        <div className="chips">
+          {GROUPS[3].views.map(v => (
+            <button key={v} className={'chip' + (v === view ? ' on' : '')} onClick={() => goto(v)}>
+              {LABELS[v]} <span className="n">{QUEUE_BADGE[v] == null ? '·' : QUEUE_BADGE[v].toLocaleString('ru-RU')}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
 
   return (
     <div className="shell">
@@ -328,37 +364,8 @@ function Panel() {
             категорию: вкладки ставят туда своё (#topslot). Пустая — не видна. */}
         <div className="topbar"><div id="topslot" /></div>
 
-      <main className="main">
-        {/* Крупный заголовок экрана, справа — его действие. Время загрузки и
-            «Обновить» здесь не нужны: панель перечитывает себя при возврате к
-            вкладке. Настройки — на «Сводке» (и в боковом меню на компьютере). */}
-        {!cardAlone && (
-          <div className="pagehead">
-            <div className="title-row">
-              <h1 className="ptitle">{inGoods ? 'Товары' : LABELS[view] || groupOf(view).label}</h1>
-              <div className="acts" id="titleslot">
-                {view === 'summary' && (
-                  <button className="ib md gray" onClick={() => setSettings(true)}
-                    aria-label="Настройки" title="Настройки"><SettingsIcon /></button>
-                )}
-                {view === 'clients' && (
-                  <button className="ib md" onClick={() => setIssue({})} aria-label="Новая лицензия"
-                    title="Новая лицензия">{Icon.plus}</button>
-                )}
-              </div>
-            </div>
-            {/* Очереди «Товаров» — капсулами со счётчиком работы */}
-            {inGoods && (
-              <div className="chips">
-                {GROUPS[3].views.map(v => (
-                  <button key={v} className={'chip' + (v === view ? ' on' : '')} onClick={() => goto(v)}>
-                    {LABELS[v]} <span className="n">{QUEUE_BADGE[v] == null ? '·' : QUEUE_BADGE[v].toLocaleString('ru-RU')}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
+      <main className={'main' + (splitView ? ' has-split' : '')}>
+        {!cardAlone && !splitView && head}
         {/* Баннер ошибки — только когда показывать вообще нечего, и только на
             вкладках, которые из этих данных и состоят. */}
         {needsClients && error && !data && (
@@ -377,12 +384,14 @@ function Panel() {
         )}
         {data && !cardAlone && view === 'clients' && (
           <div className={'split' + (card ? ' open' : '')}>
-            <div>
+            <div className="split-list">
+              {splitView && head}
               <Clients data={cleanData} onOpen={open} cities={cities} narrow={narrow}
                 filter={clientsFilter} setFilter={setClientsFilter}
                 openSubject={card ? current.subject : null} />
             </div>
-            {card && <div className="pane">{card}</div>}
+            {/* key — следующая карточка открывается с имени, а не на прокрутке предыдущей */}
+            {card && <div className="pane" key={current.subject}>{card}</div>}
           </div>
         )}
         {!cardAlone && view === 'requests' && (

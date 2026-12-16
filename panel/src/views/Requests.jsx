@@ -66,7 +66,7 @@ export default function Requests({ onApproved, onReload }) {
           <span className="toptitle">История · {history.length}</span>
         </TopSlot>
         {!history.length ? <div className="empty">История пуста</div> : (
-          <div className="list sect">
+          <div className="list sect readable">
             {history.map(r => (
               <div className="lr" key={r.machine_id}>
                 <span className={'tile ' + (r.status === 'rejected' ? 'gray' : 'green')}>{r.status === 'rejected' ? Icon.x : Icon.check}</span>
@@ -87,7 +87,7 @@ export default function Requests({ onApproved, onReload }) {
 
   return (
     <>
-      <section className="sect">
+      <section className="sect readable">
         <h2 className="sect-h">Ждут <span className="cnt">{waiting.length}</span></h2>
         {!waiting.length ? (
           <div className="list"><div className="lr">
@@ -116,7 +116,7 @@ export default function Requests({ onApproved, onReload }) {
         )}
       </section>
 
-      <section className="sect">
+      <section className="sect readable">
         <div className="list">
           <button className="lr" onClick={() => setTab('history')}>
             <span className="tile gray">{Icon.clock}</span>
