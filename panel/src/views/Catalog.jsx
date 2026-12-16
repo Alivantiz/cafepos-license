@@ -6,7 +6,7 @@
 // телефоне он начинался на 39 000 px, под всей очередью.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, plural, fmtDate } from '../api'
-import { Modal, toast, confirmDialog, Suggest, SearchBox, Icon, TopSlot } from '../ui'
+import { Modal, toast, confirmDialog, Suggest, SearchBox, Icon, TopSlot, TitleSlot } from '../ui'
 
 const PER_PAGE = 200
 const PEND_PER = 200   // размер страницы очереди — тот же, что limit на сервере
@@ -530,10 +530,11 @@ export default function Catalog({ mode, narrow, onCounts, onReviewCount, onReloa
   ) : null
 
   // ── Отрисовка ─────────────────────────────────────────────────────────
+  // Поиск — по всему каталогу, над любой очередью
   const searchBar = (
-    <div className="row" style={{ gap: 8, flexWrap: 'nowrap', marginBottom: 10 }}>
-      <SearchBox value={q} onChange={setQ} placeholder="Весь каталог: название или штрихкод" />
-      <button className="ib" aria-label="Фильтры" title="Фильтры" onClick={() => setFilters(true)}>
+    <div className="tools">
+      <SearchBox value={q} onChange={setQ} placeholder="Название или штрихкод" />
+      <button className="ib gray" aria-label="Фильтры" title="Фильтры" onClick={() => setFilters(true)}>
         {Icon.filter}{nFilters > 0 && <span className="badge">{nFilters}</span>}
       </button>
     </div>
@@ -543,9 +544,9 @@ export default function Catalog({ mode, narrow, onCounts, onReviewCount, onReloa
   if (searching) {
     body = (
       <>
-        <div className="row" style={{ margin: '0 2px 8px' }}>
-          <span className="muted2">Каталог{total != null ? ` · найдено ≈${total.toLocaleString('ru-RU')}` : ''}</span>
-          <button className="linkbtn spacer" onClick={() => setEdit({ row: null })}>+ Добавить штрихкод</button>
+        <div className="lh">
+          <span>{total != null ? `найдено ≈${total.toLocaleString('ru-RU')}` : ''}</span>
+          <button className="linkbtn" onClick={() => setEdit({ row: null })}>+ Штрихкод</button>
         </div>
         {selectAllBar}
         <CatRows rows={rows} narrow={narrow} selecting={selecting} isSel={isSel} toggleOne={toggleOne} long={long}
@@ -556,19 +557,16 @@ export default function Catalog({ mode, narrow, onCounts, onReviewCount, onReloa
   } else if (mode === 'new') {
     body = (
       <>
-        <div className="row" style={{ margin: '0 2px 8px' }}>
-          <span className="muted2">{pendTotal != null ? `${pendTotal.toLocaleString('ru-RU')} ${plural(pendTotal, ['новая', 'новых', 'новых'])} · сначала свежие` : ''}</span>
-          <span className="muted2 spacer">
-            {narrow
-              ? (!selecting && view.length > 0 && <button className="linkbtn" onClick={() => setSelMode(true)}>Выбрать</button>)
-              : '↑↓ — по строкам · A — одобрить · D, X — выбрать'}
-          </span>
-        </div>
+        {/* Сколько новых — на капсуле очереди; «Выбрать» — у заголовка экрана */}
+        {narrow
+          ? (!selecting && view.length > 0 && (
+              <TitleSlot><button className="sel" onClick={() => setSelMode(true)}>Выбрать</button></TitleSlot>))
+          : <div className="lh"><span>сначала свежие</span><span>↑↓ — по строкам · A — одобрить · D, X — выбрать</span></div>}
         {selectAllBar}
         {pending === null ? <div className="empty">Загрузка…</div>
           : !pending.length ? <div className="empty">Новых карточек нет — очередь пуста</div>
           : narrow ? (
-            <div className="list">
+            <div className="list" style={{ marginTop: 16 }}>
               {view.map(r => {
                 const k = key(r)
                 return <QueueRow key={k} r={r} sim={similar[k]} seen={seen.has(k)} open={open === k}
@@ -578,7 +576,7 @@ export default function Catalog({ mode, narrow, onCounts, onReviewCount, onReloa
               })}
             </div>
           ) : (
-            <div className="card" style={{ padding: '10px 4px 4px' }}>
+            <div className="card" style={{ padding: '10px 4px 4px', marginTop: 8 }}>
               <div className="tablewrap">
                 <table className="dense">
                   <thead>
@@ -809,10 +807,10 @@ function Pager({ page, setPage, total, per }) {
   if (!(total > per)) return null
   const pages = Math.max(1, Math.ceil(total / per))
   return (
-    <div className="row" style={{ marginTop: 12, justifyContent: 'center' }}>
-      <button className="btn sm" disabled={page <= 0} onClick={() => setPage(p => p - 1)}>← Назад</button>
-      <span className="muted2">стр {page + 1} / {pages}</span>
-      <button className="btn sm" disabled={page >= pages - 1} onClick={() => setPage(p => p + 1)}>Вперёд →</button>
+    <div className="pager">
+      <button className="ib md gray" disabled={page <= 0} onClick={() => setPage(p => p - 1)} aria-label="Назад">{Icon.back}</button>
+      <span><b>{page + 1}</b> из {pages}</span>
+      <button className="ib md gray" disabled={page >= pages - 1} onClick={() => setPage(p => p + 1)} aria-label="Вперёд">{Icon.chevRight}</button>
     </div>
   )
 }
@@ -824,10 +822,11 @@ function RowPlate({ r, sim }) {
   const top = sim?.rows?.find(s => s.barcode !== r.barcode && (s.match_kind === 'alias' || (s.score || 0) >= 0.5))
   return (
     <>
-      {dup && <span className="why bad" style={{ fontSize: 12 }}>штрихкод уже в каталоге: {dup.name}</span>}
-      {!dup && top && <span className="why warn" style={{ fontSize: 12, whiteSpace: 'normal' }}>
-        похожа: {top.name} · {top.match_kind === 'alias' ? 'алиас' : Math.round((top.score || 0) * 100) + '%'}</span>}
-      {isInternal(r.barcode) && <span className="why bad" style={{ fontSize: 12 }}>внутренний код «2…»</span>}
+      {/* Метка в два слова; с чем именно совпало — в раскрытой строке («Похожие») */}
+      {dup && <span className="mark red" title={'штрихкод уже в каталоге: ' + dup.name}>дубль</span>}
+      {!dup && top && <span className="mark amber" title={'похожа: ' + top.name}>
+        похожа {top.match_kind === 'alias' ? '· алиас' : Math.round((top.score || 0) * 100) + '%'}</span>}
+      {isInternal(r.barcode) && <span className="mark red" title="внутренний код магазина">код «2…»</span>}
     </>
   )
 }
@@ -838,24 +837,22 @@ function RowPlate({ r, sim }) {
 function QueueRow({ r, sim, seen, open, selecting, sel, long, onTap, onDecide, onCopy, onEdit }) {
   const meta = [r.category || 'без категории', fmtPrice(r.price)].filter(Boolean).join(' · ')
   return (
-    <div className={'lr col' + (sel ? ' sel' : '') + (seen && !sel ? ' seen' : '')} style={{ padding: '10px 12px 10px 14px' }} {...long}>
+    <div className={'lr col' + (sel ? ' sel' : '') + (seen && !sel ? ' seen' : '')} {...long}>
       <div className="line">
         {selecting && <span className={'cb' + (sel ? ' on' : '')} aria-hidden="true">{sel && Icon.check}</span>}
         <button className="lr-tap" onClick={onTap} aria-expanded={open}>
           <div className="t">{r.name || 'без названия'}</div>
-          <div className="m"><span className="mono">{r.barcode}</span> · {meta}</div>
-          {(sim?.rows?.length > 0 || isInternal(r.barcode)) && (
-            <div style={{ marginTop: 5, display: 'flex', gap: 4, flexWrap: 'wrap' }}><RowPlate r={r} sim={sim} /></div>
-          )}
+          <div className="m">{meta}</div>
+          <div className="code"><span>{r.barcode}</span><RowPlate r={r} sim={sim} /></div>
         </button>
         {!selecting && <>
-          <button className="ib sm no" aria-label="Удалить" title="Удалить" onClick={() => onDecide('reject')}>{Icon.x}</button>
+          <button className="ib sm gray" aria-label="Удалить" title="Удалить" onClick={() => onDecide('reject')}>{Icon.x}</button>
           <button className="ib sm yes" aria-label="Одобрить" title="Одобрить" onClick={() => onDecide('approve')}>{Icon.check}</button>
         </>}
       </div>
       {open && !selecting && (
-        <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <div className="muted2">{sim ? <Similar r={r} sim={sim} /> : 'Ищем похожие…'}</div>
+        <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div className="muted2" style={{ fontSize: 15 }}>{sim ? <Similar r={r} sim={sim} /> : 'Ищем похожие…'}</div>
           <div className="row">
             <button className="pill" onClick={onEdit}>{Icon.pencil}Править</button>
             <button className="pill" onClick={onCopy}>Скопировать код</button>
@@ -872,7 +869,7 @@ function CatRows({ rows, narrow, selecting, isSel, toggleOne, long, onEdit, stat
   if (rows === null) return <div className="empty">Загрузка…</div>
   if (!rows.length) return <div className="empty">Ничего не найдено</div>
   return (
-    <div className="list">
+    <div className="list" style={{ marginTop: 16 }}>
       {rows.map(r => {
         const sel = isSel(r)
         const done = review?.done.has(r.barcode)
@@ -881,7 +878,7 @@ function CatRows({ rows, narrow, selecting, isSel, toggleOne, long, onEdit, stat
           r.updated_at && !review ? 'изм. ' + fmtDate(r.updated_at) : null].filter(Boolean).join(' · ')
         return (
           <div key={r.barcode} data-bc={r.barcode} className={'lr' + (sel ? ' sel' : '') + (done ? ' done' : '')}
-            style={{ padding: '10px 12px 10px 14px' }} {...long(r)}>
+            {...long(r)}>
             {(selecting || !narrow) && !done && (
               narrow
                 ? <span className={'cb' + (sel ? ' on' : '')} aria-hidden="true">{sel && Icon.check}</span>
@@ -890,24 +887,22 @@ function CatRows({ rows, narrow, selecting, isSel, toggleOne, long, onEdit, stat
             {done && <span className="mark-done">{Icon.check}</span>}
             <button className="lr-tap" onClick={() => (selecting ? toggleOne(r) : onEdit(r))}>
               <div className="t">{r.name || 'без названия'}</div>
-              <div className="m"><span className="mono">{r.barcode}</span>{meta ? ' · ' + meta : ''}</div>
-              {!review && r.review?.length > 0 && !status && (
-                <div style={{ marginTop: 4, display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-                  {r.review.map(x => <span key={x} className="why warn" style={{ fontSize: 12 }}>{x}</span>)}
-                </div>
-              )}
+              {meta && <div className="m">{meta}</div>}
+              <div className="code"><span>{r.barcode}</span>
+                {status && (r.review?.length
+                  ? <span className="mark amber">на проверке</span>
+                  : r.status === 'hidden' ? <span className="mark gray">скрыта с касс</span>
+                    : <span className="mark green">одобрена</span>)}
+                {!review && !status && r.review?.map(x => <span key={x} className="mark amber">{x}</span>)}
+              </div>
             </button>
-            {status && (r.review?.length
-              ? <span className="why warn">на проверке</span>
-              : r.status === 'hidden' ? <span className="why mut">скрыта с касс</span>
-                : <span className="why ok">одобрена</span>)}
-            {status && !selecting && <button className="ib sm" aria-label="Править" title="Править" onClick={() => onEdit(r)}>{Icon.pencil}</button>}
+            {status && !selecting && <button className="ib sm gray" aria-label="Править" title="Править" onClick={() => onEdit(r)}>{Icon.pencil}</button>}
             {review && !selecting && (done
               ? <span className="muted2">{review.hidden ? 'на кассах' : 'верно'}</span>
               : <>
                   {/* Категория — прямо в строке: «не та категория» — самая
                       частая находка перепроверки. */}
-                  <button className="pill" style={{ minHeight: 38, padding: '0 10px', fontSize: 13, maxWidth: narrow ? 120 : 200 }}
+                  <button className="pill" style={{ padding: '0 10px', fontSize: 13, maxWidth: narrow ? 120 : 200 }}
                     onClick={() => review.cat(r)} title="Сменить категорию">
                     <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{r.category || 'категория?'}</span>{Icon.chevDown}</button>
                   <button className="ib sm yes" aria-label={review.hidden ? 'Вернуть на кассы' : 'Всё верно'}

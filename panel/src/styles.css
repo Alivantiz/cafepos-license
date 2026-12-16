@@ -184,15 +184,18 @@ h1, .ptitle { font: 700 34px/1.1 var(--font-display); letter-spacing: -.02em; ma
 /* ── Карточки ─────────────────────────────────────────────────────── */
 /* .card — карточка с полями (формы, блоки вкладок); .list — карточка-список
    из строк во всю ширину, как в «Настройках» iPhone. */
+/* Прозрачная рамка — чтобы встроенное borderColor (ошибка красным, текущая
+   модель зелёным) по-прежнему подсвечивало карточку */
 .card {
   background: var(--surface); border-radius: var(--r); box-shadow: var(--shadow); padding: 16px;
+  border: 1px solid transparent;
 }
 .list { background: var(--surface); border-radius: var(--r); box-shadow: var(--shadow); overflow: hidden; }
 .grid { display: grid; gap: 12px; }
 
 /* color: inherit обязателен: браузер красит кнопку своим системным цветом
    текста, а карточкой-кнопкой бывают баннер облака и код лицензии. */
-button.card { font: inherit; color: inherit; text-align: left; width: 100%; border: 0; }
+button.card { font: inherit; color: inherit; text-align: left; width: 100%; }
 
 /* ── Строки списка ────────────────────────────────────────────────────
    Одна строка — один объект: значок-плашка, заголовок, подпись, справа
@@ -380,7 +383,7 @@ button.cell:active { background: var(--pressed); }
    в поле с более мелким шрифтом, и обратно уже не отдаляет. */
 input, select, textarea {
   font: inherit; font-size: 17px;
-  background: var(--fill); border: 0; color: var(--label);
+  background: var(--fill); border: 1px solid transparent; color: var(--label);
   padding: 0 12px; height: 44px; border-radius: 11px; width: 100%;
 }
 textarea { height: auto; padding: 10px 12px; line-height: 1.35; }
@@ -724,3 +727,12 @@ details.fold > .fold-body { padding: 0 16px 16px; display: flex; flex-direction:
 .pane { background: var(--bg); padding: 0 4px 16px; }
 
 @media (prefers-reduced-motion: reduce) { .modal, .switch::after { transition: none; } }
+
+/* Вкладки внутри очереди «Товаров» (Без кода / Привязаны…, Неразобранные…) —
+   на ступень тише капсул самих очередей: два одинаковых ряда подряд не
+   говорят, какой из них «куда перейти», а какой «что показать». */
+.main:has(.pagehead .chips) .chips:not(.pagehead .chips) .chip {
+  height: 30px; padding: 0 12px; font-size: 14px; line-height: 30px; background: var(--fill); box-shadow: none;
+}
+.main:has(.pagehead .chips) .chips:not(.pagehead .chips) .chip.on { background: var(--accent-tint); color: var(--accent); }
+.main:has(.pagehead .chips) .chips:not(.pagehead .chips) .chip.on .n { color: var(--accent); opacity: .75; }

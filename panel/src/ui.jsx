@@ -267,11 +267,14 @@ export function SearchBox({ value, onChange, placeholder, autoFocus }) {
  * и вход в категорию («‹ Проверка · Напитки»). Место (#topslot) держит App;
  * пока слот не пуст, обычная шапка спрятана стилем.
  */
-export function TopSlot({ children }) {
+export function TopSlot({ children, id = 'topslot' }) {
   const [el, setEl] = useState(null)
-  useEffect(() => { setEl(document.getElementById('topslot')) }, [])
+  useEffect(() => { setEl(document.getElementById(id)) }, [id])
   return el ? createPortal(children, el) : null
 }
+
+/** Кнопка справа от крупного заголовка экрана («Выбрать» в «Товарах»). */
+export const TitleSlot = ({ children }) => <TopSlot id="titleslot">{children}</TopSlot>
 
 /**
  * Совпадает ли медиазапрос — ширина экрана решает, таблица или строки,
