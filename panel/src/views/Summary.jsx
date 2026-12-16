@@ -7,7 +7,7 @@
 // карточки клиента.
 import { useState } from 'react'
 import { daysLeft, daysAgo, money, fmtDate, isLive, plural, paidClaim, agoFine, useApi, isPaySos, sosText } from '../api'
-import { Chart, Icon, calendar } from '../ui'
+import { Icon } from '../ui'
 import { RenewSheet, PointRenewModal, sosActive } from './ClientCard'
 import { ApproveModal, isWaiting, whenText } from './Requests'
 import { BIZ } from './Trials'
@@ -61,14 +61,6 @@ export default function Summary({ data, onOpen, onFilter, onChanged }) {
   const expected30 = soon.reduce((s, c) => s + (c.price || 0), 0)
   const noPrice = soon.filter(c => !c.price).length
 
-  // Суммарная кривая по дням: складываем все заведения по датам.
-  const byDay = new Map()
-  for (const c of licenses) for (const d of c.days || []) {
-    byDay.set(d.day, (byDay.get(d.day) || 0) + d.revenue)
-  }
-  const series = calendar(
-    [...byDay.entries()].sort((a, b) => a[0] < b[0] ? -1 : 1).map(([day, revenue]) => ({ day, revenue })), 30)
-  const noTelemetry = live.filter(c => !c.telemetry).length
 
   // Ноль клиентов: плитки писали «все лицензии живы» — экран выглядел
   // рабочим, хотя данных нет вовсе.
@@ -183,18 +175,10 @@ export default function Summary({ data, onOpen, onFilter, onChanged }) {
           </button>
         </div>
 
-        {/* Оборот парка — не твои деньги, но по графику видно, что кассы
-            работают, а не встали все разом. */}
-        <div className="card" style={{ padding: '12px 14px' }}>
-          <div className="row" style={{ marginBottom: 8 }}>
-            <b style={{ fontSize: 15 }}>Выручка всех заведений</b>
-            <span className="muted2 spacer">30 дней{noTelemetry ? ` · ${noTelemetry} без телеметрии` : ''}</span>
-          </div>
-          <Chart days={series} height={130} />
-        </div>
-
         {/* Свои расходы: распознавание накладных у всех магазинов живёт на
-            счёте вендора у Anthropic. */}
+            счёте вендора у Anthropic. График выручки всех заведений здесь был,
+            но владельцу он ничего не давал — на его месте баланс крупными
+            цифрами (16.12.2026). Встали ли кассы, видно по плитке «Молчат». */}
         <ClaudeUsage />
       </section>
 

@@ -127,9 +127,11 @@ export default function ClaudeUsage() {
               <input value={form.topup} onChange={set('topup')} inputMode="decimal" placeholder="6"
                 aria-label="На счёте, $" style={{ width: '100%' }} />
             </label>
-            <label style={{ flex: '1 1 130px', minWidth: 0 }}>
+            <label style={{ flex: '1 1 130px', minWidth: 0, overflow: 'hidden' }}>
               <div className="muted2" style={{ fontSize: 12, marginBottom: 2 }}>Дата</div>
-              <input type="date" value={form.at} onChange={set('at')} aria-label="Дата пополнения" style={{ width: '100%' }} />
+              {/* iOS рисует поле даты шире колонки и оно налезало на соседнее */}
+              <input type="date" value={form.at} onChange={set('at')} aria-label="Дата пополнения"
+                style={{ width: '100%', minWidth: 0, maxWidth: '100%', boxSizing: 'border-box' }} />
             </label>
             <label style={{ flex: '1 1 90px', minWidth: 0 }}>
               <div className="muted2" style={{ fontSize: 12, marginBottom: 2 }}>Напомнить, когда меньше, $</div>
