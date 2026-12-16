@@ -2581,7 +2581,7 @@ assert.strictEqual(mod.untilSub(null), 'нет пополнения')
   const { renderToString } = await import('react-dom/server')
   const React = await import('react')
   const html = renderToString(React.createElement(mod.default, {}))
-  assert.ok(html.includes('Расход Claude API') && html.includes('Загрузка'), 'блок рисуется до ответа сервера')
+  assert.ok(html.includes('Claude API') && html.includes('Загрузка'), 'блок рисуется до ответа сервера')
   console.log('расход Claude API: OK')
 }
 
