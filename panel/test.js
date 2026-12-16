@@ -2374,6 +2374,8 @@ async function testTechcards() {
   assert.strictEqual((await call('/api/techcards/approve', { kind: 'dish' })).status, 400, 'одобрение без свода — 400')
   assert.strictEqual((await call('/api/techcards/approve', { kind: 'dish', grp: 'плов', tpl: { name: 'Плов' } })).status, 400, 'кривая правка — 400 до облака')
   assert.strictEqual((await call('/api/techcards/reject', { kind: 'x', grp: 'плов' })).status, 400)
+  assert.strictEqual((await call('/api/techcards/withdraw', { kind: 'x', grp: 'плов' })).status, 400, 'снятие: чужой kind — 400 до облака')
+  assert.strictEqual((await call('/api/techcards/withdraw', { kind: 'dish' })).status, 400, 'снятие без grp — 400')
   assert.strictEqual((await call('/api/techcards/нет', {})).status, 404)
 
   const real = global.fetch
@@ -2411,6 +2413,36 @@ async function testTechcards() {
       tpl: { name: 'Плов', section: 'Горячее', lines: [{ product: 'Рис', qty: 100, unit: 'г' }] } })
     assert.deepStrictEqual(await ok.json(), { ok: true, version: 3 })
     assert.strictEqual((await call('/api/techcards/reject', { kind: 'dish', grp: 'плов' })).status, 404, 'свода уже нет — 404')
+
+    // Снятие с касс: сперва удаляется шаблон (его отдаёт mon_tc_pull), затем
+    // свод уходит в «отклонены» с текущим числом точек — само не вернётся
+    const wd = []
+    let tplLeft = [{ kind: 'dish', grp: 'плов и (ко), 1' }], reject = '"ok"'
+    global.fetch = async (url, init) => {
+      wd.push({ m: init?.method || 'GET', u: String(url), h: init?.headers, b: init?.body })
+      if (String(url).includes('/mon_tc_templates')) { const x = tplLeft; tplLeft = []; return new Response(JSON.stringify(x), { status: 200 }) }
+      if (String(url).includes('/rpc/mon_tc_reject')) return new Response(reject, { status: 200 })
+      return new Response('[]', { status: 200 })
+    }
+    const w = await call('/api/techcards/withdraw', { kind: 'dish', grp: 'плов и (ко), 1' })
+    assert.deepStrictEqual(await w.json(), { ok: true })
+    assert.strictEqual(wd.length, 2)
+    assert.strictEqual(wd[0].m, 'DELETE')
+    assert.strictEqual(wd[0].u, 'https://mon.test/rest/v1/mon_tc_templates?kind=eq.dish&grp=eq.' + encodeURIComponent('плов и (ко), 1'), 'удаляется ровно эта строка')
+    assert.strictEqual(wd[0].h.Authorization, 'Bearer mk', 'сервис-ролью монитора')
+    assert.strictEqual(wd[1].m, 'POST')
+    assert.ok(wd[1].u.endsWith('/rest/v1/rpc/mon_tc_reject'))
+    assert.deepStrictEqual(JSON.parse(wd[1].b), { p_kind: 'dish', p_grp: 'плов и (ко), 1' })
+    // Шаблона уже нет и свода нет — 404; свода нет, но шаблон удалён — снято
+    reject = '"not_found"'
+    assert.strictEqual((await call('/api/techcards/withdraw', { kind: 'dish', grp: 'плов' })).status, 404, 'снимать нечего — 404')
+    tplLeft = [{ kind: 'prep', grp: 'тесто' }]
+    assert.strictEqual((await call('/api/techcards/withdraw', { kind: 'prep', grp: 'тесто' })).status, 200, 'свод выпал из очереди, шаблон всё равно снят')
+    // Удаление не прошло — свод не трогаем
+    wd.length = 0
+    global.fetch = async (url, init) => { wd.push(String(url)); return new Response('{"message":"boom"}', { status: 500 }) }
+    assert.strictEqual((await call('/api/techcards/withdraw', { kind: 'dish', grp: 'плов' })).status, 502)
+    assert.ok(!wd.some(u => u.includes('mon_tc_reject')), 'без удаления шаблона свод не отклоняется')
 
     // Отказ самой функции — её текстом
     global.fetch = async () => new Response(JSON.stringify({ code: 'P0001', message: 'Свода «плов» нет — обновите очередь' }), { status: 400 })

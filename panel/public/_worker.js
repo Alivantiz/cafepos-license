@@ -2452,6 +2452,26 @@ export default {
           return json({ ok: true })
         }
 
+        // Снять одобренную: шаблон удаляется — касса замещает свою копию целиком
+        // и при следующей загрузке теряет его. Свод — в «отклонены» с текущим
+        // числом точек, иначе одобренный свод без шаблона висел бы в «одобрены»,
+        // а вернётся он на проверку по общему правилу mon_tc_rebuild: прислали
+        // больше точек, чем было при решении. Сперва шаблон: если упадёт
+        // второй шаг, карточка останется в «одобрены» и снятие можно повторить.
+        if (pathname === '/api/techcards/withdraw') {
+          const { kind, grp } = await request.json().catch(() => ({}))
+          if (!['dish', 'prep'].includes(kind) || !grp) return json({ error: 'Не указана техкарта' }, 400)
+          const del = await sbFetch(`${db2.url}/rest/v1/mon_tc_templates?kind=eq.${kind}&grp=eq.${encodeURIComponent(String(grp))}`, {
+            method: 'DELETE', headers: { ...db2.headers, Prefer: 'return=representation' }
+          })
+          if (!del.ok) return json({ error: await tcError(del) }, 502)
+          const removed = (await del.json()).length
+          const r = await rpc('mon_tc_reject', { p_kind: kind, p_grp: String(grp) })
+          if (!r.ok) return json({ error: await tcError(r) }, 502)
+          if ((await r.json()) !== 'ok' && !removed) return json({ error: 'Техкарты уже нет — обновите список' }, 404)
+          return json({ ok: true })
+        }
+
         return json({ error: 'Неизвестный путь' }, 404)
       }
 

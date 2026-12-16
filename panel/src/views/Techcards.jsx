@@ -103,6 +103,17 @@ function TechcardCard({ r, tab, onDone }) {
     try { await api('techcards/reject', { kind: r.kind, grp: r.grp }); toast.ok('Отклонено'); onDone() }
     catch (e) { toast.err(e.message) } finally { setBusy(false) }
   }
+  // Снятая уходит в «Отклонены» — оттуда её можно одобрить снова
+  const withdraw = async () => {
+    if (!await confirmDialog({
+      title: 'Снять с касс?',
+      message: `Техкарта «${t?.name || d.name}» пропадёт из готовых техкарт на всех кассах при следующей загрузке (до суток). Снять?`,
+      confirmText: 'Снять',
+    })) return
+    setBusy(true)
+    try { await api('techcards/withdraw', { kind: r.kind, grp: r.grp }); toast.ok('Снято — уйдёт с касс при следующей загрузке'); onDone() }
+    catch (e) { toast.err(e.message) } finally { setBusy(false) }
+  }
 
   return (
     <div className="card" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -159,7 +170,9 @@ function TechcardCard({ r, tab, onDone }) {
 
       <div className="row" style={{ flexWrap: 'nowrap', gap: 6 }}>
         <button className="pill pri grow big" disabled={busy} onClick={approve}>{Icon.check}{t ? 'Одобрить новую версию' : 'Одобрить'}</button>
-        {tab !== 'rejected' && <button className="pill big bad" disabled={busy} onClick={reject}>Отклонить</button>}
+        {tab === 'pending' && <button className="pill big bad" disabled={busy} onClick={reject}>Отклонить</button>}
+        {/* У одобренной «Отклонить» не убрало бы её с касс — здесь только снятие */}
+        {tab === 'approved' && <button className="pill big bad" disabled={busy} onClick={withdraw}>Снять с касс</button>}
       </div>
     </div>
   )
