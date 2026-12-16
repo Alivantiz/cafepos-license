@@ -459,48 +459,43 @@ async function fnModels() {
   } catch { return null }
 }
 
-// Фактический расход за период — Usage & Cost API Anthropic. Нужен АДМИНСКИЙ
-// ключ организации, это не тот ключ, что распознаёт накладные. Нет ключа —
-// функция вернёт null, и панель покажет оценку по числу распознаваний.
+// Расход Claude API — у облачной функции claude-usage проекта лицензий.
+// Админский ключ Anthropic (видит весь счёт организации) живёт только в её
+// секретах: панель его не знает, в Cloudflare его быть не должно. Функция
+// пускает панель по ключу сервис-роли — тому же, каким панель читает лицензии.
+// Баланса у Anthropic в API нет: остаток функция считает от пополнения,
+// которое вендор вписывает в блоке на «Сводке».
 //
-// Баланса в API нет вовсе (у Anthropic нет такого эндпоинта), поэтому
-// «осталось» считается от бюджета, который вендор задаёт сам.
-export async function anthropicCost(env, fromIso, toIso) {
-  const key = env.ANTHROPIC_ADMIN_KEY
-  if (!key) return null
-  try {
-    let usd = 0, page = null, guard = 0
-    do {
-      // limit=31: по умолчанию отчёт отдаёт СЕМЬ суточных корзин, то есть за
-      // месяц вернулась бы первая неделя и счёт вышел бы втрое меньше.
-      const url = 'https://api.anthropic.com/v1/organizations/cost_report'
-        + `?starting_at=${fromIso}T00:00:00Z&ending_at=${toIso}T23:59:59Z&limit=31`
-        + (page ? `&page=${encodeURIComponent(page)}` : '')
-      const r = await sbFetch(url, { headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01' } })
-      const text = await r.text()
-      if (!r.ok) {
-        // Отдельный случай: у ЛИЧНОГО аккаунта Admin API нет вовсе, ключ там не
-        // создать — нужна организация. Голый 401 этого не объясняет.
-        if (r.status === 401 || r.status === 403) {
-          return { error: 'ключ не принят. Admin API есть только у организации, у личного аккаунта его нет' }
-        }
-        return { error: `${r.status} ${text.slice(0, 160)}` }
-      }
-      const d = JSON.parse(text)
-      // Суммы приходят строками В ЦЕНТАХ («costs in USD, reported in lowest
-      // units»). Считать их долларами значило бы завысить счёт в сто раз.
-      for (const bucket of d?.data ?? []) {
-        for (const item of bucket?.results ?? []) {
-          const n = Number(item?.amount)
-          if (Number.isFinite(n)) usd += n / 100
-        }
-      }
-      page = d?.has_more ? d?.next_page : null
-    } while (page && ++guard < 5)
-    return { usd }
-  } catch (e) {
-    return { error: String(e).slice(0, 160) }
+// Ждём дольше обычных 15 секунд: функция сама ходит в Anthropic, по окну на
+// каждый месяц с даты пополнения.
+const CLAUDE_TIMEOUT_MS = 45_000
+const CLAUDE_REASONS = {
+  no_sql: 'Не выполнен SQL «claude-usage» (конец license-server/supabase/schema.sql) — функция никого не пускает',
+  denied: 'Функция claude-usage не приняла ключ панели',
+  no_admin_key: 'У функции claude-usage нет секрета ANTHROPIC_ADMIN_KEY — владелец заводит его в Supabase (Edge Functions → Secrets)',
+  admin_key_rejected: 'Anthropic не принял ключ: нужен Admin API key организации (sk-ant-admin…), обычный ключ отчёт не отдаёт',
+  bad_budget: 'Пополнение — сумма больше нуля и дата; порог — число не меньше нуля',
+}
+
+/**
+ * Ответ функции → ответ панели. Ошибки настройки (нет ключа, ключ не тот,
+ * Anthropic недоступен) — 200 с текстом и сохранёнными настройками: блок
+ * показывает причину и даёт поправить пополнение. Функции нет, SQL нет,
+ * ключ панели не принят — 502: показывать нечего.
+ */
+export function claudeUsageReply(status, d) {
+  if (!d || typeof d !== 'object') {
+    return { status: 502, body: { error: status === 404 ? 'Функция claude-usage не выложена' : `claude-usage: ответ ${status} не JSON` } }
   }
+  if (d.ok) return { status: 200, body: d }
+  const error = CLAUDE_REASONS[d.reason]
+    ?? (d.reason === 'anthropic' ? `Anthropic: ${d.status ?? ''} ${String(d.detail ?? '').slice(0, 160)}`.trim()
+      : `claude-usage: ${d.reason ?? status}${d.detail ? ' — ' + String(d.detail).slice(0, 160) : ''}`)
+  if (d.reason === 'bad_budget') return { status: 400, body: { error } }
+  if (['no_admin_key', 'admin_key_rejected', 'anthropic'].includes(d.reason)) {
+    return { status: 200, body: { ok: false, error, budget: d.budget ?? null } }
+  }
+  return { status: 502, body: { error } }
 }
 
 // Качество модели считается по самой накладной, без ручной разметки: она
@@ -1370,6 +1365,23 @@ export default {
         return json({ code: d.code, machine: d.machine, expires_at: d.expires_at })
       }
 
+      // --- Расход Claude API (блок на «Сводке») ------------------------------
+      // { save } — пополнение и порог; функция сама проверит и сохранит в
+      // vendor_settings лицензий. Без save — только посчитать.
+      if (pathname === '/api/claude/usage') {
+        const body = await request.json().catch(() => ({}))
+        const payload = body && 'save' in body ? { save: body.save } : {}
+        let r
+        try {
+          r = await fetch(`${db.url}/functions/v1/claude-usage`, {
+            method: 'POST', headers: db.headers, body: JSON.stringify(payload),
+            signal: AbortSignal.timeout(CLAUDE_TIMEOUT_MS),
+          })
+        } catch { return json({ error: 'Функция claude-usage не ответила' }, 504) }
+        const reply = claudeUsageReply(r.status, await r.json().catch(() => null))
+        return json(reply.body, reply.status)
+      }
+
       // --- Ключ восстановления облачной копии ---------------------------------
       // Касса сдаёт ключ сама (функция venue-key). Здесь — разрешить кассе
       // забрать его после переустановки и посмотреть глазами. Каждое действие
@@ -1759,6 +1771,7 @@ export default {
           { name: 'request-activation', base: db.url,  what: 'касса присылает заявку на активацию' },
           { name: 'trial',              base: db.url,  what: 'телеметрия пробных установок' },
           { name: 'pay-claim',          base: db.url,  what: 'касса: «Я оплатил» — пометка и push вендору' },
+          { name: 'claude-usage',       base: db.url,  what: 'расход Claude API и push о низком остатке' },
           { name: 'parse-invoice',      base: mon.url, what: 'распознавание накладной по фото' },
         ]
         const probe = async (f) => {
@@ -1779,6 +1792,8 @@ export default {
             if (d.table_licenses === 'no_table') bad.push('нет таблицы licenses')
             if (d.signing_key === 'missing') bad.push('не задан LICENSE_PRIVATE_KEY')
             if (d.paid_claim_column === 'missing') bad.push('нет колонки paid_claim_at — выполните schema.sql')
+            if (d.admin_key === 'missing') bad.push('не задан ANTHROPIC_ADMIN_KEY')
+            if (d.sql === 'missing') bad.push('не выполнен SQL claude-usage из schema.sql')
             return { name: f.name, what: f.what, version: d.version, ok: bad.length === 0, verdict: bad.join(' · ') || 'работает' }
           } catch {
             return { name: f.name, what: f.what, ok: false, verdict: 'не отвечает' }
@@ -2762,19 +2777,11 @@ export default {
             }
           }
 
-          let current = null, topups = []
+          let current = null
           const set = await grab('настройки', `${db2.url}/rest/v1/mon_settings?select=key,value`, db2.headers)
           for (const row of set?.rows ?? []) {
             if (row.key === 'invoice_model') current = typeof row.value === 'string' ? row.value : row.value?.model
-            // ai_topups — журнал пополнений счёта: [{at, usd}]. Именно журнал, а
-            // не одно число: остаток это ВСЕ пополнения минус ВЕСЬ расход с
-            // первого из них, и второе пополнение не должно затирать первое.
-            if (row.key === 'ai_topups' && Array.isArray(row.value)) topups = row.value
           }
-          const added = topups.reduce((a, t) => a + (Number(t?.usd) || 0), 0)
-          // Считать расход «с начала месяца» при накопительных пополнениях
-          // нельзя: деньги положены раньше, и остаток вышел бы завышенным.
-          const since = topups.map(t => String(t?.at || '')).filter(Boolean).sort()[0] || null
 
           // Качество — по последним распознаваниям. Фото не тянем: они тяжёлые,
           // а для счёта не нужны. Колонок расхода может ещё не быть — тогда
@@ -2818,20 +2825,15 @@ export default {
           const measured = stats.reduce((a, s) => a + (s.usd || 0), 0)
           const paid = stats.reduce((a, s) => a + s.paid, 0)
 
-          // Счёт организации, если задан админский ключ: он один знает ВСЁ, что
-          // потрачено, включая накладные до появления записи токенов.
-          const cost = await anthropicCost(env, since || from, new Date().toISOString().slice(0, 10))
-
+          // Счёт организации и остаток — не здесь: их считает функция
+          // claude-usage (админский ключ только у неё), показывает «Сводка».
           return json({
             current, done, notes,
-            topups, added, since,
             // Модель по умолчанию — та, на которой функция работает, пока выбор
             // не сделан. Без неё панель показывала бы первую из списка, а это
             // другая модель и другая цена.
             fallback: fn?.model ?? null,
             models, providers: fn?.providers ?? [], fnVersion: fn?.version ?? null,
-            billUsd: cost?.usd ?? null,
-            costError: cost?.error ?? null,
             measuredUsd: paid ? measured : null,
             measuredOn: paid,
             stats,
@@ -2841,7 +2843,7 @@ export default {
         // Смена модели. Белый список — и здесь, и в функции: модель, которой
         // нет в списке, означала бы отказ распознавания у всех клиентов сразу.
         if (pathname === '/api/invoices/setModel') {
-          const { model, topups } = await request.json()
+          const { model } = await request.json()
           const patch = []
           if (model !== undefined) {
             // Сверяем с тем, что функция реально умеет вызвать: модель не из
@@ -2850,13 +2852,6 @@ export default {
             if (!fn) return json({ error: 'parse-invoice не отдала список моделей' }, 502)
             if (!fn.models.some(m => m.id === model)) return json({ error: 'Неизвестная модель' }, 400)
             patch.push({ key: 'invoice_model', value: model, updated_at: new Date().toISOString() })
-          }
-          if (topups !== undefined) {
-            if (!Array.isArray(topups) || topups.length > 200) return json({ error: 'Список пополнений не принят' }, 400)
-            const clean = topups
-              .map(t => ({ at: String(t?.at || '').slice(0, 10), usd: Number(t?.usd) || 0 }))
-              .filter(t => /^\d{4}-\d{2}-\d{2}$/.test(t.at) && t.usd > 0)
-            patch.push({ key: 'ai_topups', value: clean, updated_at: new Date().toISOString() })
           }
           if (!patch.length) return json({ error: 'Нечего менять' }, 400)
           const up = await sbFetch(`${db2.url}/rest/v1/mon_settings?on_conflict=key`, {

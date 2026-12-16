@@ -10,7 +10,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 import { reviewFilter, REVIEW_REASONS } from './public/_worker.js'
-import { pointExpiresAt, window_, isoDay, groupAliases, invoiceItemCode, invoiceCodePairs, dupBarcodes, invoiceNameKey, oneDigitFixes, modelStats, modelCost, bareModel, anthropicCost, pushEvents, encryptPush, b64u, EXPIRE_SOON_DAYS } from './public/_worker.js'
+import { pointExpiresAt, window_, isoDay, groupAliases, invoiceItemCode, invoiceCodePairs, dupBarcodes, invoiceNameKey, oneDigitFixes, modelStats, modelCost, bareModel, claudeUsageReply, pushEvents, encryptPush, b64u, EXPIRE_SOON_DAYS } from './public/_worker.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const WORKER_PATH = path.join(__dirname, 'public', '_worker.js')
@@ -497,6 +497,9 @@ async function testServerRoutes() {
     if (u.endsWith('/functions/v1/pay-claim')) {
       return new Response(JSON.stringify({ version: '1', table_licenses: 'ok', paid_claim_column: 'missing' }), { status: 200 })
     }
+    if (u.endsWith('/functions/v1/claude-usage')) {
+      return new Response(JSON.stringify({ version: '1', admin_key: 'missing', sql: 'ok' }), { status: 200 })
+    }
     return new Response(JSON.stringify({ version: '1' }), { status: 200 })
   }
   const cloud = await authed('/api/cloud')
@@ -504,7 +507,7 @@ async function testServerRoutes() {
 
   assert.strictEqual(cloud.status, 200, '/api/cloud should answer 200')
   const cl = await cloud.json()
-  assert.strictEqual(cl.rows.length, 7, 'cloud check should probe all seven functions')
+  assert.strictEqual(cl.rows.length, 8, 'cloud check should probe all eight functions')
   const byName = Object.fromEntries(cl.rows.map(r => [r.name, r]))
   assert.strictEqual(byName.trial.verdict, 'не выложена', '404 should read as "not deployed"')
   assert.strictEqual(byName.status.verdict, 'старая версия — выложите заново', 'answer without a version should read as stale')
@@ -513,6 +516,8 @@ async function testServerRoutes() {
   assert.ok(byName.activate.verdict.includes('LICENSE_PRIVATE_KEY'), 'activate verdict should name the missing key')
   assert.strictEqual(byName['pay-claim'].ok, false, 'без колонки paid_claim_at «Я оплатил» не работает')
   assert.ok(byName['pay-claim'].verdict.includes('paid_claim_at'), 'и вердикт называет колонку')
+  assert.strictEqual(byName['claude-usage'].ok, false, 'без админского ключа расход Claude не посчитать')
+  assert.ok(byName['claude-usage'].verdict.includes('ANTHROPIC_ADMIN_KEY'), 'и вердикт называет секрет')
 
   console.log('серверные маршруты: OK')
 }
@@ -1394,57 +1399,6 @@ async function testInvoiceCodes() {
     assert.strictEqual(d.models.filter(m => m.isCurrent).length, 1, 'ровно одна модель помечена текущей')
     assert.strictEqual(d.models.find(m => m.isCurrent).name, 'Sonnet 5', 'и это модель по умолчанию')
   }
-
-  // Пополнения копятся списком, мусор в него не пускаем: остаток считается
-  // от них, и одна кривая строка исказит его молча.
-  {
-    const real = global.fetch
-    let body = null
-    global.fetch = async (url, init) => {
-      const u = String(url)
-      if (u.includes('/functions/v1/parse-invoice')) {
-        return new Response(JSON.stringify({ models: [{ id: 'a:b', name: 'B', in: 1, out: 5 }] }), { status: 200 })
-      }
-      if (init?.method === 'POST') { body = JSON.parse(init.body); return new Response(null, { status: 204 }) }
-      return new Response('[]', { status: 200 })
-    }
-    const r = await call('/api/invoices/setModel', { topups: [
-      { at: '2026-08-01', usd: 5 },
-      { at: 'вчера', usd: 3 },      // без даты — не пополнение
-      { at: '2026-08-10', usd: 0 }, // ноль тоже
-    ] })
-    global.fetch = real
-    assert.strictEqual(r.status, 200)
-    assert.deepStrictEqual(body[0].value, [{ at: '2026-08-01', usd: 5 }], 'остались только настоящие пополнения')
-  }
-
-  // Фактический расход берём у Anthropic, но только если задан админский ключ:
-  // без него панель обязана честно показывать оценку, а не ноль.
-  assert.strictEqual(await anthropicCost({}, '2026-08-01', '2026-08-20'), null, 'нет ключа — нет цифры')
-  {
-    const real = global.fetch
-    let asked = ''
-    global.fetch = async (url) => {
-      asked = String(url)
-      // Отчёт отдаёт суммы СТРОКАМИ В ЦЕНТАХ — 250 центов это $2.50.
-      return new Response(JSON.stringify({
-        data: [{ results: [{ amount: '200' }, { amount: '50' }] }], has_more: false,
-      }), { status: 200 })
-    }
-    const c = await anthropicCost({ ANTHROPIC_ADMIN_KEY: 'k' }, '2026-08-01', '2026-08-20')
-    global.fetch = real
-    assert.strictEqual(c.usd, 2.5, 'центы переводим в доллары, а не считаем долларами')
-    assert.ok(asked.includes('limit=31'), 'просим месяц целиком: по умолчанию отчёт даёт 7 суток')
-    assert.strictEqual(c.kzt, undefined, 'в тенге ничего не пересчитываем — курс не наш')
-  }
-  {
-    const real = global.fetch
-    global.fetch = async () => new Response('no', { status: 401 })
-    const c = await anthropicCost({ ANTHROPIC_ADMIN_KEY: 'k' }, '2026-08-01', '2026-08-20')
-    global.fetch = real
-    assert.ok(c.error.includes('организации'), 'у личного аккаунта Admin API нет — говорим это прямо')
-  }
-
 
   {
     // Живой случай 24.08.2026: накладная на пять напитков, у всех строк один и
@@ -2506,6 +2460,128 @@ async function testTechcards() {
   console.log('каталог техкарт: OK')
 }
 
+// ── Расход Claude API ─────────────────────────────────────────────────
+// Считает облачная функция claude-usage (проект лицензий): админский ключ
+// Anthropic только у неё. Панель — пересылка с ключом сервис-роли и перевод
+// отказов функции на русский. Сама в Anthropic панель больше не ходит.
+async function testClaudeUsage() {
+  const src = fs.readFileSync(WORKER_PATH, 'utf8')
+  assert.ok(!src.includes('env.ANTHROPIC_ADMIN_KEY'), 'админский ключ Anthropic панель не читает')
+  assert.ok(!src.includes('api.anthropic.com'), 'и в Anthropic сама не ходит')
+
+  const tmp = path.join(os.tmpdir(), 'imag_panel_claude_test_' + Date.now() + '.mjs')
+  fs.copyFileSync(WORKER_PATH, tmp)
+  let worker
+  try { worker = (await import(pathToFileURL(tmp).href)).default } finally { fs.unlinkSync(tmp) }
+  const ENV = { PANEL_PASSWORD: 'secret', SUPABASE_URL: 'https://db.test', SUPABASE_SERVICE_ROLE_KEY: 'k',
+    MONITOR_SUPABASE_URL: 'https://mon.test', MONITOR_SUPABASE_SERVICE_ROLE_KEY: 'mk', ANTHROPIC_ADMIN_KEY: 'sk-ant-admin-старый' }
+  const call = (body, key = 'secret') => worker.fetch(new Request('https://x.test/api/claude/usage', {
+    method: 'POST', headers: { 'x-panel-key': key }, body: JSON.stringify(body),
+  }), ENV)
+
+  assert.strictEqual((await call({}, 'wrong')).status, 401, 'без пароля панели — 401, функцию не зовём')
+
+  const real = global.fetch
+  const seen = []
+  let answer = null
+  global.fetch = async (url, init) => {
+    seen.push({ url: String(url), init })
+    return typeof answer === 'function' ? answer() : new Response(JSON.stringify(answer), { status: answer?.ok === false && answer.reason === 'bad_budget' ? 400 : 200 })
+  }
+  try {
+    const data = { ok: true, version: '2026-12-16.1', through: '2026-12-15', month: { from: '2026-12-01', usd: 12.5, by_model: [], by_key: [] },
+      prev_month: { from: '2026-11-01', to: '2026-12-01', usd: 30, by_model: [], by_key: [] }, yesterday_usd: 1.5, avg_daily_usd: 1,
+      days: [{ day: '2026-12-15', usd: 1.5 }], budget: { topup_usd: 50, topup_at: '2026-12-01', threshold_usd: 10 },
+      balance: { spent_since_usd: 12.5, remaining_usd: 37.5, avg_daily_usd: 1, days_left: 37.5, low: false, reason: null, clamped: false } }
+    answer = data
+    const r = await call({})
+    assert.strictEqual(r.status, 200)
+    assert.deepStrictEqual(await r.json(), data, 'ответ функции — как есть')
+    assert.strictEqual(seen.length, 1, 'один вызов — функции')
+    assert.strictEqual(seen[0].url, 'https://db.test/functions/v1/claude-usage', 'функция проекта лицензий')
+    assert.strictEqual(seen[0].init.method, 'POST')
+    assert.strictEqual(seen[0].init.headers.Authorization, 'Bearer k', 'пропуск — ключ сервис-роли панели')
+    assert.strictEqual(seen[0].init.body, '{}', 'без save — только посчитать')
+    assert.ok(!JSON.stringify(seen[0].init).includes('sk-ant'), 'админский ключ из окружения панели никуда не уходит')
+
+    seen.length = 0
+    await call({ save: { topup_usd: 50, topup_at: '2026-12-01', threshold_usd: 10 }, лишнее: 1 })
+    assert.deepStrictEqual(JSON.parse(seen[0].init.body), { save: { topup_usd: 50, topup_at: '2026-12-01', threshold_usd: 10 } }, 'пересылаем только save')
+
+    // Ошибки настройки — 200 с текстом и настройками: блок даёт поправить пополнение
+    answer = { ok: false, reason: 'no_admin_key', budget: data.budget }
+    {
+      const d = await (await call({})).json()
+      assert.strictEqual(d.ok, false)
+      assert.ok(d.error.includes('ANTHROPIC_ADMIN_KEY') && d.error.includes('Supabase'), 'говорит, какой секрет и где завести')
+      assert.deepStrictEqual(d.budget, data.budget, 'настройки показываем и без ключа')
+    }
+    answer = { ok: false, reason: 'admin_key_rejected', status: 401 }
+    assert.ok((await (await call({})).json()).error.includes('sk-ant-admin'), 'обычный ключ вместо админского — так и говорим')
+    answer = { ok: false, reason: 'anthropic', status: 529, detail: 'overloaded' }
+    assert.ok((await (await call({})).json()).error.includes('529'), 'сбой Anthropic — с кодом')
+
+    // Показывать нечего — 502 с причиной
+    answer = { ok: false, reason: 'no_sql' }
+    {
+      const r2 = await call({})
+      assert.strictEqual(r2.status, 502)
+      assert.ok((await r2.json()).error.includes('schema.sql'), 'без SQL — какой файл выполнить')
+    }
+    answer = { ok: false, reason: 'bad_budget' }
+    assert.strictEqual((await call({ save: { topup_usd: 0 } })).status, 400, 'кривое пополнение — 400')
+    answer = () => new Response('<html>404</html>', { status: 404 })
+    {
+      const r3 = await call({})
+      assert.strictEqual(r3.status, 502)
+      assert.strictEqual((await r3.json()).error, 'Функция claude-usage не выложена')
+    }
+    answer = () => { throw new TypeError('fetch failed') }
+    assert.strictEqual((await call({})).status, 504, 'функция не ответила — 504 с текстом')
+
+    // Окно модели распознавания больше не считает счёт само
+    seen.length = 0
+    answer = () => new Response('[]', { status: 200 })
+    const models = await worker.fetch(new Request('https://x.test/api/invoices/models', {
+      method: 'POST', headers: { 'x-panel-key': 'secret' }, body: '{}' }), ENV)
+    assert.strictEqual(models.status, 200)
+    assert.ok(!seen.some(x => x.url.includes('anthropic.com')), 'окно модели в Anthropic не ходит, даже если старый ключ остался в Cloudflare')
+    const md = await models.json()
+    assert.ok(!('billUsd' in md) && !('topups' in md), 'старого счёта и журнала пополнений в ответе нет')
+  } finally { global.fetch = real }
+
+  // Разбор ответа — отдельно, на случай не-JSON
+  assert.deepStrictEqual(claudeUsageReply(500, null).status, 502)
+  assert.ok(claudeUsageReply(500, null).body.error.includes('не JSON'))
+
+  // Блок на «Сводке»: подписи и форма
+  const esbuild = await import('esbuild')
+  const out = path.join(__dirname, '.claude-usage-render-test.mjs')
+  await esbuild.build({
+    entryPoints: [path.join(__dirname, 'src', 'views', 'ClaudeUsage.jsx')],
+    bundle: true, format: 'esm', jsx: 'automatic', outfile: out,
+    external: ['react', 'react/jsx-runtime', 'react-dom'], loader: { '.css': 'empty' },
+  })
+  const mod = await import(pathToFileURL(out).href)
+  fs.unlinkSync(out)
+  assert.strictEqual(mod.usd(12.345), '$12.35')
+  assert.strictEqual(mod.usd(null), '—')
+  assert.strictEqual(mod.leftText(null), 'впишите пополнение ниже')
+  assert.strictEqual(mod.leftText({ remaining_usd: -1, days_left: 0 }), 'исчерпан — распознавание встанет')
+  assert.strictEqual(mod.leftText({ remaining_usd: 30, days_left: null }), 'расхода за неделю не было')
+  assert.strictEqual(mod.leftText({ remaining_usd: 30, days_left: 12.7 }), 'хватит примерно на 12 дн')
+  assert.strictEqual(mod.leftText({ remaining_usd: 0.5, days_left: 0.4 }), 'хватит меньше чем на сутки')
+  assert.deepStrictEqual(mod.budgetFromForm({ topup: '50,5', at: '2026-12-01', thr: '' }), { topup_usd: 50.5, topup_at: '2026-12-01' }, 'пустой порог — умолчание функции')
+  assert.deepStrictEqual(mod.budgetFromForm({ topup: '50', at: '2026-12-01', thr: '5' }), { topup_usd: 50, topup_at: '2026-12-01', threshold_usd: 5 })
+  assert.strictEqual(mod.budgetFromForm({ topup: '', at: '2026-12-01' }), null, 'без суммы не сохраняем')
+  assert.strictEqual(mod.budgetFromForm({ topup: '50', at: '' }), null, 'без даты не сохраняем')
+  const { renderToString } = await import('react-dom/server')
+  const React = await import('react')
+  const html = renderToString(React.createElement(mod.default, {}))
+  assert.ok(html.includes('Расход Claude API') && html.includes('Загрузка'), 'блок рисуется до ответа сервера')
+  console.log('расход Claude API: OK')
+}
+
 try {
   await testServerRoutes()
   await testPointGrouping()
@@ -2521,6 +2597,7 @@ try {
   await testPushCrypto({ encryptPush, b64u }, 'панель')
   await testPushCheckRoute()
   await testPayInfoRoute()
+  await testClaudeUsage()
   testPushEvents({ pushEvents, EXPIRE_SOON_DAYS }, 'панель')
   const cloud = await cloudPushCopy()
   if (cloud) {
