@@ -2670,6 +2670,19 @@ async function testServicesUsage() {
   assert.ok(html.includes('не подключено — добавьте секрет CLOUDFLARE_API_TOKEN'), 'нет секрета — так и пишем')
   assert.ok(html.includes('svc-row wa') && html.includes('svc-row bad') && html.includes('svc-row ok'), 'три цвета полос')
   assert.ok(html.includes('Обновлено в 14:05'))
+
+  // services-usage 2026-12-17.2: база Supabase — строка на проект (500 МБ
+  // каждому), файлы — одна на организацию. Выше — прежний ответ с одной
+  // строкой базы: пока функцию не выложили, приходит он, и блок не должен
+  // ломаться ни на том, ни на другом.
+  const perProject = [{ id: 'supabase', title: 'Supabase', plan: 'Free', rows: [
+    { key: 'supabase.db.monitor', label: 'База монитора и доставки', used: 460 * MB, limit: 500 * MB, unit: 'bytes', pct: 92, level: 'red' },
+    { key: 'supabase.db.license', label: 'База лицензий', used: 27 * MB, limit: 500 * MB, unit: 'bytes', pct: 5.4, level: 'green' },
+    { key: 'supabase.storage', label: 'Облачные копии и фото', used: 0.2 * GB, limit: GB, unit: 'bytes', pct: 20, level: 'green' }] }]
+  const html2 = renderToString(React.createElement(mod.ServicesList, { d: { at: new Date(t).toISOString(), services: perProject }, loading: false, onReload: () => {} })).replace(/<!-- -->/g, '')
+  assert.ok(html2.includes('База монитора и доставки') && html2.includes(`460 из 500 МБ`), 'база монитора — своей строкой против 500 МБ')
+  assert.ok(html2.includes('База лицензий') && html2.includes(`27 из 500 МБ`), 'база лицензий — своей строкой против 500 МБ')
+  assert.deepStrictEqual(mod.alerts(perProject).map(a => a.text), ['Supabase: база монитора и доставки — осталось 8%'], 'плашка — по строке, у которой потолок')
   const empty = renderToString(React.createElement(mod.default, {}))
   assert.ok(empty.includes('Сервисы') && empty.includes('Загрузка'), 'блок рисуется до ответа сервера')
   console.log('лимиты сервисов: OK')
