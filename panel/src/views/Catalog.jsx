@@ -319,6 +319,10 @@ export default function Catalog({ mode, narrow, onCounts, onReviewCount, onReloa
     }).catch(() => setRevCats(null))
   }, [mode, reason])
   useEffect(() => { loadRevCats() }, [loadRevCats])
+  // Вышли из категории — счётчики заново: внутри карточки уходили в другие
+  // категории и снимались ✓, а список держал старые числа, и при повторном
+  // входе было «Табачные изделия · 2» над пустым списком (17.12.2026)
+  useEffect(() => { if (revCat === null) { loadRevCats(); loadReviewCounts() } }, [revCat, loadRevCats, loadReviewCounts])
 
   // Запрос на каждую букву возвращался вразнобой: задержка + счётчик
   // отсекают устаревшие ответы.
@@ -442,8 +446,11 @@ export default function Catalog({ mode, narrow, onCounts, onReviewCount, onReloa
   // «Остальные — всё верно» можно нажать сразу, но вопрос называет, сколько
   // из них вы не видели: над списком кнопка звала одобрить сотни карточек, не
   // взглянув ни на одну.
-  const catCnt = Number(hiddenCat ? (reviewCounts?.hidden ?? total ?? 0)
-    : (revCats || []).find(x => (x.category || '') === (revCat || ''))?.cnt ?? total ?? 0)
+  // Список пришёл целиком (меньше страницы) — это и есть точное число:
+  // счётчик категорий мог устареть, а total — лишь оценка базы
+  const exact = rows && page === 0 && rows.length < PER_PAGE ? rows.length : null
+  const catCnt = Number(exact ?? (hiddenCat ? (reviewCounts?.hidden ?? total ?? 0)
+    : (revCats || []).find(x => (x.category || '') === (revCat || ''))?.cnt ?? total ?? 0))
   const rest = Math.max(0, catCnt - done.size)
   const unseen = Math.max(0, rest - [...revSeen].filter(b => !done.has(b)).length)
   const reviewOkCategory = async () => {
