@@ -594,8 +594,14 @@ async function testViewsRender() {
   }
   const { renderToString } = await import('react-dom/server')
   const React = await import('react')
-  const { default: App } = await import(pathToFileURL(out).href)
+  const { default: App, goodsBadge } = await import(pathToFileURL(out).href)
   fs.unlinkSync(out)
+
+  // Значок «Товаров» — только пришедшее: остаток «Названий» и «Проверки» его не
+  // зажигает, иначе при нуле новых висело 99+ и значок перестали замечать.
+  assert.strictEqual(goodsBadge({ aliases: 956, review: 1200 }), 0, 'названия и проверка значок не зажигают')
+  assert.strictEqual(goodsBadge({ catalog: 2, invoices: 1, techcards: 3, aliases: 956, review: 40 }), 6,
+    'новые карточки + накладные + техкарты')
 
   for (const view of ['summary', 'clients', 'trials', 'requests', 'catalog', 'review', 'aliases', 'invoices', 'techcards', 'pay', 'clients/A1']) {
     globalThis.location = { hash: '#/' + view, href: 'https://x.test/#/' + view }

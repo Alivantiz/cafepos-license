@@ -42,6 +42,12 @@ const groupOf = (view) => GROUPS.find(g => g.views.includes(view)) || GROUPS[0]
 // из «Настроек» (и снизу бокового меню).
 const inGroup = (view) => GROUPS.some(g => g.views.includes(view))
 
+// Значок «Товаров» — только то, что пришло и ждёт ответа: новые карточки,
+// накладные, техкарты на одобрение. «Названия» и «Проверка» — остаток работы
+// на недели (956 названий при нуле новых давали 99+, значок не снимался и
+// стал шумом); их числа — на кнопках очередей внутри «Товаров».
+export const goodsBadge = (b) => (b.catalog || 0) + (b.invoices || 0) + (b.techcards || 0)
+
 export default function App() {
   const [authed, setAuthed] = useState(!!pw())
   if (!authed) return <><Login onOk={() => setAuthed(true)} /><Toasts /></>
@@ -258,7 +264,7 @@ function Panel() {
     // Облако живёт за баннером в «Клиентах» — его беда считается тут же.
     clients: (badges.clients || 0) + (badges.cloud || 0) + actionableTrials(trials),
     requests: badges.requests || 0,
-    goods: (badges.invoices || 0) + (badges.catalog || 0) + (badges.aliases || 0) + (badges.techcards || 0),
+    goods: goodsBadge(badges),
   }
   const QUEUE_BADGE = { catalog: badges.catalog, review: badges.review, aliases: badges.aliases, invoices: badges.invoices, techcards: badges.techcards }
 
@@ -277,9 +283,10 @@ function Panel() {
 
   const goto = (v) => { setView(v); setViewReload(null) }
   // «Товары» открываются на той очереди, где есть работа: раньше всегда
-  // «Накладные», а основная очередь жила в другом месте.
+  // «Накладные», а основная очередь жила в другом месте. Сначала очереди из
+  // значка вкладки — иначе значок «2» от накладных открывал бы «Проверку».
   const gotoGoods = () => {
-    const order = ['catalog', 'review', 'aliases', 'invoices', 'techcards']
+    const order = ['catalog', 'invoices', 'techcards', 'review', 'aliases']
     goto(order.find(v => (QUEUE_BADGE[v] || 0) > 0) || 'catalog')
   }
   const gotoGroup = (id) => id === 'goods' ? gotoGoods() : goto(GROUPS.find(g => g.id === id).views[0])
