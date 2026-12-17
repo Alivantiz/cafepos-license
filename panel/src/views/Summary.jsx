@@ -1,7 +1,8 @@
 // Главная — ответ на вопрос «что ждёт меня прямо сейчас». Сверху блок
 // «Требует действия» — только когда в нём что-то есть: клиент нажал «Я
 // оплатил», пришла заявка, касса не работает. Дел нет — одна строка «Всё
-// спокойно», а экран занят обычным обзором: деньги, четыре счётчика, Claude API.
+// спокойно», а экран занят обычным обзором: деньги, четыре счётчика, Claude API,
+// лимиты сервисов.
 //
 // Звонков и WhatsApp здесь нет намеренно: сводка — про решения, звонят из
 // карточки клиента.
@@ -13,6 +14,7 @@ import { ApproveModal, isWaiting, whenShort } from './Requests'
 import { BIZ } from './Trials'
 import Payments from './Payments'
 import ClaudeUsage from './ClaudeUsage'
+import ServicesUsage from './ServicesUsage'
 
 /** Сколько «оплатили» ждут продления — это и есть счётчик на вкладке «Сводка». */
 export const paidCount = (licenses) => (licenses || []).filter(c => !c.hidden && paidClaim(c)).length
@@ -176,6 +178,8 @@ export default function Summary({ data, onOpen, onFilter, onChanged }) {
             но владельцу он ничего не давал — на его месте баланс крупными
             цифрами (16.12.2026). Встали ли кассы, видно по плитке «Молчат». */}
         <ClaudeUsage />
+        {/* Лимиты бесплатных тарифов облака — под Claude (макет 17.12.2026) */}
+        <ServicesUsage />
       </div>
       {payments && <Payments licenses={licenses} onOpen={onOpen} onClose={() => setPayments(false)} />}
       {renew && (() => {

@@ -10,7 +10,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 import { reviewFilter, REVIEW_REASONS } from './public/_worker.js'
-import { pointExpiresAt, window_, isoDay, groupAliases, invoiceItemCode, invoiceCodePairs, dupBarcodes, invoiceNameKey, oneDigitFixes, modelStats, modelCost, bareModel, claudeUsageReply, pushEvents, encryptPush, b64u, EXPIRE_SOON_DAYS } from './public/_worker.js'
+import { pointExpiresAt, window_, isoDay, groupAliases, invoiceItemCode, invoiceCodePairs, dupBarcodes, invoiceNameKey, oneDigitFixes, modelStats, modelCost, bareModel, claudeUsageReply, servicesUsageReply, pushEvents, encryptPush, b64u, EXPIRE_SOON_DAYS } from './public/_worker.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const WORKER_PATH = path.join(__dirname, 'public', '_worker.js')
@@ -2586,6 +2586,89 @@ assert.strictEqual(mod.untilSub(null), 'нет пополнения')
   console.log('расход Claude API: OK')
 }
 
+// ── Лимиты сервисов (блок «Сервисы» на «Сводке») ─────────────────────
+// Собирает облачная функция services-usage (токены Cloudflare и GitHub только
+// у неё). Панель — пересылка с ключом сервис-роли и вид по макету 17.12.2026.
+async function testServicesUsage() {
+  const src = fs.readFileSync(WORKER_PATH, 'utf8')
+  assert.ok(!/CLOUDFLARE_API_TOKEN|GITHUB_BILLING_TOKEN|api\.github\.com/.test(src), 'токенов сервисов панель не читает и в GitHub сама не ходит')
+
+  const tmp = path.join(os.tmpdir(), 'imag_panel_services_test_' + Date.now() + '.mjs')
+  fs.copyFileSync(WORKER_PATH, tmp)
+  let worker
+  try { worker = (await import(pathToFileURL(tmp).href)).default } finally { fs.unlinkSync(tmp) }
+  const ENV = { PANEL_PASSWORD: 'secret', SUPABASE_URL: 'https://db.test', SUPABASE_SERVICE_ROLE_KEY: 'k',
+    MONITOR_SUPABASE_URL: 'https://mon.test', MONITOR_SUPABASE_SERVICE_ROLE_KEY: 'mk' }
+  const call = (key = 'secret') => worker.fetch(new Request('https://x.test/api/services/usage', {
+    method: 'POST', headers: { 'x-panel-key': key }, body: '{"лишнее":1}',
+  }), ENV)
+  assert.strictEqual((await call('wrong')).status, 401, 'без пароля панели — 401')
+
+  const real = global.fetch
+  const seen = []
+  let answer = null
+  global.fetch = async (url, init) => { seen.push({ url: String(url), init }); return typeof answer === 'function' ? answer() : new Response(JSON.stringify(answer), { status: 200 }) }
+  try {
+    const snap = { ok: true, cached: true, at: '2026-12-17T09:05:00Z', services: [] }
+    answer = snap
+    const r = await call()
+    assert.strictEqual(r.status, 200)
+    assert.deepStrictEqual(await r.json(), snap, 'снимок — как есть')
+    assert.strictEqual(seen[0].url, 'https://db.test/functions/v1/services-usage', 'функция проекта лицензий')
+    assert.strictEqual(seen[0].init.headers.Authorization, 'Bearer k', 'пропуск — ключ сервис-роли панели')
+    assert.strictEqual(seen[0].init.body, '{}', 'тело панели функции не пересылаем')
+    answer = { ok: false, reason: 'no_sql' }
+    { const r2 = await call(); assert.strictEqual(r2.status, 502); assert.ok((await r2.json()).error.includes('schema.sql'), 'без SQL — какой файл выполнить') }
+    answer = () => new Response('<html>404</html>', { status: 404 })
+    assert.strictEqual((await (await call()).json()).error, 'Функция services-usage не выложена')
+    answer = () => { throw new TypeError('fetch failed') }
+    assert.strictEqual((await call()).status, 504, 'функция не ответила — 504')
+  } finally { global.fetch = real }
+  assert.strictEqual(servicesUsageReply(500, null).status, 502)
+
+  // Вид блока
+  const esbuild = await import('esbuild')
+  const out = path.join(__dirname, '.services-usage-render-test.mjs')
+  await esbuild.build({
+    entryPoints: [path.join(__dirname, 'src', 'views', 'ServicesUsage.jsx')],
+    bundle: true, format: 'esm', jsx: 'automatic', outfile: out,
+    external: ['react', 'react/jsx-runtime', 'react-dom'], loader: { '.css': 'empty' },
+  })
+  const mod = await import(pathToFileURL(out).href)
+  fs.unlinkSync(out)
+  const NB = '\u00a0', MB = 1024 * 1024, GB = 1024 * MB
+  assert.strictEqual(mod.num(2100), `2${NB}100`)
+  assert.strictEqual(mod.num(100000), `100${NB}000`)
+  assert.strictEqual(mod.amount({ unit: 'count', used: 2100, limit: 100000 }), `2${NB}100 из 100${NB}000`, 'как в макете')
+  assert.strictEqual(mod.amount({ unit: 'usd', used: 7.68, limit: 12 }), '$7,68 из $12')
+  assert.strictEqual(mod.amount({ unit: 'bytes', used: 0.78 * GB, limit: GB }), '0,78 из 1 ГБ')
+  assert.strictEqual(mod.amount({ unit: 'bytes', used: 243 * MB, limit: 500 * MB }), '243 из 500 МБ')
+  const svc = [
+    { id: 'supabase', title: 'Supabase', plan: 'Free', rows: [
+      { key: 'supabase.db', label: 'База (монитор и лицензии)', used: 243 * MB, limit: 500 * MB, unit: 'bytes', pct: 48.6, level: 'green' },
+      { key: 'supabase.storage', label: 'Облачные копии и фото', used: 0.78 * GB, limit: GB, unit: 'bytes', pct: 78, level: 'yellow' }] },
+    { id: 'cloudflare', title: 'Cloudflare', plan: 'Free', rows: [], missing: 'CLOUDFLARE_API_TOKEN' },
+    { id: 'github', title: 'GitHub', plan: 'Free', rows: [
+      { key: 'github.storage', label: 'Место под сборки', used: 0.46 * GB, limit: 500 * MB, unit: 'bytes', pct: 94, level: 'red' }] },
+  ]
+  assert.deepStrictEqual(mod.alerts(svc).map(a => a.text), ['GitHub: место под сборки — осталось 6%', 'Supabase: облачные копии и фото — осталось 22%'], 'плашка: сначала красное')
+  assert.deepStrictEqual(mod.alerts([{ title: 'X', rows: [{ key: 'k', label: 'Actions', pct: 104, level: 'red' }] }]).map(a => a.text), ['X: actions — лимит исчерпан'])
+  assert.strictEqual(mod.alerts(svc.slice(1, 2)).length, 0, 'всё зелёное — плашки нет')
+  const t = new Date(2026, 11, 17, 14, 5).getTime()
+  assert.strictEqual(mod.updated(new Date(2026, 11, 17, 14, 5).toISOString(), t), 'Обновлено в 14:05')
+  assert.strictEqual(mod.updated(new Date(2026, 11, 16, 8, 17).toISOString(), t), 'Обновлено 16.12 в 08:17', 'не сегодня — с датой')
+  const { renderToString } = await import('react-dom/server')
+  const React = await import('react')
+  const html = renderToString(React.createElement(mod.ServicesList, { d: { at: new Date(t).toISOString(), services: svc }, loading: false, onReload: () => {} })).replace(/<!-- -->/g, '')
+  assert.ok(html.includes('svc-alert') && html.includes('место под сборки — осталось 6%'), 'плашка сверху')
+  assert.ok(html.includes('не подключено — добавьте секрет CLOUDFLARE_API_TOKEN'), 'нет секрета — так и пишем')
+  assert.ok(html.includes('svc-row wa') && html.includes('svc-row bad') && html.includes('svc-row ok'), 'три цвета полос')
+  assert.ok(html.includes('Обновлено в 14:05'))
+  const empty = renderToString(React.createElement(mod.default, {}))
+  assert.ok(empty.includes('Сервисы') && empty.includes('Загрузка'), 'блок рисуется до ответа сервера')
+  console.log('лимиты сервисов: OK')
+}
+
 try {
   await testServerRoutes()
   await testPointGrouping()
@@ -2602,6 +2685,7 @@ try {
   await testPushCheckRoute()
   await testPayInfoRoute()
   await testClaudeUsage()
+  await testServicesUsage()
   testPushEvents({ pushEvents, EXPIRE_SOON_DAYS }, 'панель')
   const cloud = await cloudPushCopy()
   if (cloud) {

@@ -498,6 +498,26 @@ export function claudeUsageReply(status, d) {
   return { status: 502, body: { error } }
 }
 
+// Лимиты сервисов (Supabase, Cloudflare, GitHub) — у облачной функции
+// services-usage проекта лицензий: токены Cloudflare и GitHub живут только в её
+// секретах, панель их не знает. Пускает панель по ключу сервис-роли, как
+// claude-usage. Снимок функция отдаёт сохранённый, если ему меньше 10 минут,
+// поэтому открытие «Сводки» чужие API не дёргает.
+const SERVICES_TIMEOUT_MS = 45_000
+const SERVICES_REASONS = {
+  no_sql: 'Не выполнен SQL «services-usage» (конец license-server/supabase/schema.sql) — функция никого не пускает',
+  denied: 'Функция services-usage не приняла ключ панели',
+}
+
+/** Ответ функции → ответ панели. Снимок — как есть; отказ — 502 с причиной по-русски. */
+export function servicesUsageReply(status, d) {
+  if (!d || typeof d !== 'object') {
+    return { status: 502, body: { error: status === 404 ? 'Функция services-usage не выложена' : `services-usage: ответ ${status} не JSON` } }
+  }
+  if (d.ok) return { status: 200, body: d }
+  return { status: 502, body: { error: SERVICES_REASONS[d.reason] ?? `services-usage: ${d.reason ?? status}${d.detail ? ' — ' + String(d.detail).slice(0, 160) : ''}` } }
+}
+
 // Качество модели считается по самой накладной, без ручной разметки: она
 // проверяет себя трижды — количество × цена даёт сумму строки, сумма строк даёт
 // напечатанный итог, а у штрихкода есть контрольная цифра. Три доли и есть
@@ -1379,6 +1399,19 @@ export default {
           })
         } catch { return json({ error: 'Функция claude-usage не ответила' }, 504) }
         const reply = claudeUsageReply(r.status, await r.json().catch(() => null))
+        return json(reply.body, reply.status)
+      }
+
+      // --- Лимиты сервисов (блок «Сервисы» на «Сводке») -----------------------
+      if (pathname === '/api/services/usage') {
+        let r
+        try {
+          r = await fetch(`${db.url}/functions/v1/services-usage`, {
+            method: 'POST', headers: db.headers, body: '{}',
+            signal: AbortSignal.timeout(SERVICES_TIMEOUT_MS),
+          })
+        } catch { return json({ error: 'Функция services-usage не ответила' }, 504) }
+        const reply = servicesUsageReply(r.status, await r.json().catch(() => null))
         return json(reply.body, reply.status)
       }
 
