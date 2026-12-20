@@ -16,6 +16,44 @@ import Payments from './Payments'
 import ClaudeUsage from './ClaudeUsage'
 import ServicesUsage from './ServicesUsage'
 
+// Месяц считаем по часам владельца и клиентов — Казахстан, UTC+5 без
+// перехода на летнее время. По UTC декабрь начинался бы 1-го в 05:00 местного,
+// и продление, записанное в полночь, уходило бы в ноябрь.
+const TZ_MS = 5 * 3600000
+const MONTHS = ['январь', 'февраль', 'март', 'апрель', 'май', 'июнь',
+  'июль', 'август', 'сентябрь', 'октябрь', 'ноябрь', 'декабрь']
+
+/** Деньги текущего календарного месяца.
+ *  income — продления, записанные с 1-го числа по сейчас.
+ *  expected — цены лицензий, чей срок кончается в этом месяце и ещё не продлён:
+ *  и впереди (до конца месяца), и уже просроченные с 1-го числа — это тоже
+ *  деньги этого месяца, которые пока не пришли. Продлённая лицензия сама
+ *  уходит отсюда: её срок переезжает в следующий месяц. */
+export function monthMoney(licenses, now = Date.now()) {
+  const local = new Date(now + TZ_MS)
+  const y = local.getUTCFullYear(), m = local.getUTCMonth()
+  const start = Date.UTC(y, m, 1) - TZ_MS
+  const end = Date.UTC(y, m + 1, 1) - TZ_MS
+  const list = (licenses || []).filter(c => !c.hidden)
+  const income = list.reduce((s, c) => s + (c.renewals || []).reduce((a, r) => {
+    const t = new Date(r.created_at).getTime()
+    return a + (t >= start && t <= now ? (r.amount || 0) : 0)
+  }, 0), 0)
+  const soon = list.filter(c => {
+    if (c.revoked || !c.expires_at) return false
+    const t = new Date(c.expires_at).getTime()
+    return t >= start && t < end
+  })
+  return {
+    month: MONTHS[m],
+    income,
+    expected: soon.reduce((s, c) => s + (c.price || 0), 0),
+    soon,
+    overdue: soon.filter(c => new Date(c.expires_at).getTime() <= now).length,
+    noPrice: soon.filter(c => !c.price).length,
+  }
+}
+
 /** Сколько «оплатили» ждут продления — это и есть счётчик на вкладке «Сводка». */
 export const paidCount = (licenses) => (licenses || []).filter(c => !c.hidden && paidClaim(c)).length
 
@@ -54,14 +92,12 @@ export default function Summary({ data, onOpen, onFilter, onChanged }) {
   const broken = licenses.filter(c => sosActive(c, 1) && !isPaySos(c))
   const todo = paid.length + requests.length + broken.length
 
-  // Свои деньги, а не чужие: сколько получено за месяц и сколько ждать.
-  const monthAgo = new Date(Date.now() - 30 * 86400000).toISOString()
-  const income30 = licenses.reduce((s, c) =>
-    s + (c.renewals || []).reduce((a, r) => a + (r.created_at >= monthAgo ? (r.amount || 0) : 0), 0), 0)
-  const soon = licenses.filter(c => !c.revoked && c.expires_at
-    && daysLeft(c.expires_at) > 0 && daysLeft(c.expires_at) <= 30)
-  const expected30 = soon.reduce((s, c) => s + (c.price || 0), 0)
-  const noPrice = soon.filter(c => !c.price).length
+  // Свои деньги, а не чужие: сколько пришло в этом месяце и сколько ещё ждать
+  // до его конца. Раньше считали скользящие 30 дней назад и вперёд — каждый
+  // клиент платит раз в месяц и попадал в оба окна, сумма казалась больше
+  // парка (20.12.2026).
+  const cash = monthMoney(licenses)
+  const { income, expected, soon, overdue, noPrice } = cash
 
 
   // Ноль клиентов: плитки писали «все лицензии живы» — экран выглядел
@@ -141,19 +177,21 @@ export default function Summary({ data, onOpen, onFilter, onChanged }) {
 
       <div>
         <section className="sect">
-          <h2 className="sect-h">Деньги за 30 дней</h2>
+          <h2 className="sect-h">Деньги за {cash.month}</h2>
           <div className="list cells">
             {/* Свои деньги, а не чужие: по записанным продлениям */}
             <div className="cell">
               <div className="cell-l">Получено</div>
-              <div className="cell-n"><Tenge n={income30} short /></div>
+              <div className="cell-n"><Tenge n={income} short /></div>
               <div className="cell-c" />
             </div>
             <button className="cell" onClick={() => setPayments(true)} aria-label="Платежи по датам">
               <div className="cell-l">Ожидается{Icon.chevRight}</div>
-              <div className="cell-n"><Tenge n={expected30} short /></div>
+              <div className="cell-n"><Tenge n={expected} short /></div>
               <div className="cell-c">{noPrice ? `у ${noPrice} нет цены`
-                : `${soon.length} ${plural(soon.length, ['продление', 'продления', 'продлений'])}`}</div>
+                : soon.length ? [`${soon.length} ${plural(soon.length, ['продление', 'продления', 'продлений'])}`,
+                    overdue ? `${overdue} просрочено` : null].filter(Boolean).join(' · ')
+                : 'до конца месяца нет'}</div>
             </button>
           </div>
         </section>
