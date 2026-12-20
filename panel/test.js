@@ -1829,8 +1829,32 @@ async function testSummaryReasons() {
   }
   const { renderToString } = await import('react-dom/server')
   const React = await import('react')
-  const { default: Summary, paidCount } = await import(pathToFileURL(out).href)
+  const { default: Summary, paidCount, monthMoney } = await import(pathToFileURL(out).href)
   fs.unlinkSync(out)
+
+  // Деньги за календарный месяц по UTC+5: 20.12.2026 13:45 местного.
+  {
+    const now = Date.parse('2026-12-20T08:45:00Z')
+    const m = monthMoney([
+      { price: 8000, expires_at: '2026-12-24T16:47:44Z', renewals: [{ amount: 8000, created_at: '2026-11-23T18:45:11Z' }] },
+      { price: 8000, expires_at: '2026-12-28T03:57:37Z' },
+      { price: null, expires_at: '2027-01-02T07:04:21Z' },
+      // продление в 00:20 1 декабря по-местному — это декабрь, хотя по UTC ещё ноябрь
+      { price: 8000, expires_at: '2027-03-01T09:19:58Z', renewals: [{ amount: 15000, created_at: '2026-11-30T19:20:00Z' }] },
+      { price: 8000, expires_at: '2027-01-07T19:23:47Z', renewals: [{ amount: 8000, created_at: '2026-11-08T09:04:25Z' }, { amount: 8000, created_at: '2026-12-08T19:23:48Z' }] },
+      { price: 5000, expires_at: '2026-12-10T05:00:00Z' }, // просрочена в этом месяце — всё ещё ждём
+      { price: 8000, expires_at: '2026-09-29T19:00:00Z' }, // давно ушла — не ждём
+      { price: 8000, expires_at: '2026-12-26T00:00:00Z', revoked: true },
+      { price: 8000, expires_at: '2026-12-26T00:00:00Z', hidden: true, renewals: [{ amount: 100, created_at: '2026-12-02T00:00:00Z' }] },
+      { price: 8000, expires_at: '2026-12-31T19:00:00Z' }, // 1 января 00:00 по-местному — уже январь
+    ], now)
+    assert.strictEqual(m.month, 'декабрь')
+    assert.strictEqual(m.income, 23000, 'получено с 1-го числа по местному времени')
+    assert.strictEqual(m.expected, 21000, 'ждём до конца месяца + просроченные в этом месяце')
+    assert.strictEqual(m.soon.length, 3)
+    assert.strictEqual(m.overdue, 1)
+    assert.strictEqual(m.noPrice, 0)
+  }
 
   const year = new Date(Date.now() + 300 * 86400000).toISOString()
   const data = {
@@ -1844,7 +1868,7 @@ async function testSummaryReasons() {
   assert.ok(!/null|undefined|NaN/.test(calm.replace(/<[^>]+>/g, ' ')), 'в тексте сводки нет «null»/«NaN»')
   assert.ok(!calm.includes('Требуют внимания'), 'дел нет — блока «Требуют внимания» нет')
   assert.ok(calm.includes('сбоев нет'), 'вместо него — одна спокойная строка')
-  assert.ok(calm.includes('Молчат') && calm.includes('3+ дня без продаж') && calm.includes('Деньги за 30 дней') && calm.includes('Получено'),
+  assert.ok(calm.includes('Молчат') && calm.includes('3+ дня без продаж') && calm.includes('Деньги за ') && calm.includes('Получено'),
     'обзор всегда развёрнут')
   assert.ok(!/wa\.me|WhatsApp|tel:/.test(calm), 'звонков и WhatsApp в сводке нет')
 
