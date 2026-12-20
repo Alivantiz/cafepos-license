@@ -2689,11 +2689,14 @@ async function testServicesUsage() {
   assert.strictEqual(mod.updated(new Date(2026, 11, 16, 8, 17).toISOString(), t), 'Обновлено 16.12 в 08:17', 'не сегодня — с датой')
   const { renderToString } = await import('react-dom/server')
   const React = await import('react')
-  const html = renderToString(React.createElement(mod.ServicesList, { d: { at: new Date(t).toISOString(), services: svc }, loading: false, onReload: () => {} })).replace(/<!-- -->/g, '')
+  // Список зовёт updated() с настоящим «сейчас», поэтому время отметки —
+  // сегодняшнее: с фиксированным 17.12 тест падал со следующего дня.
+  const nowAt = new Date(); nowAt.setSeconds(0, 0)
+  const html = renderToString(React.createElement(mod.ServicesList, { d: { at: nowAt.toISOString(), services: svc }, loading: false, onReload: () => {} })).replace(/<!-- -->/g, '')
   assert.ok(html.includes('svc-alert') && html.includes('место под сборки — осталось 6%'), 'плашка сверху')
   assert.ok(html.includes('не подключено — добавьте секрет CLOUDFLARE_API_TOKEN'), 'нет секрета — так и пишем')
   assert.ok(html.includes('svc-row wa') && html.includes('svc-row bad') && html.includes('svc-row ok'), 'три цвета полос')
-  assert.ok(html.includes('Обновлено в 14:05'))
+  assert.ok(html.includes(mod.updated(nowAt.toISOString())) && html.includes('Обновлено в '), 'отметка «Обновлено в чч:мм»')
 
   // services-usage 2026-12-17.2: база Supabase — строка на проект (500 МБ
   // каждому), файлы — одна на организацию. Выше — прежний ответ с одной
