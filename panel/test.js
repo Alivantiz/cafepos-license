@@ -2321,12 +2321,14 @@ async function testPointGrouping() {
   assert.deepStrictEqual(p.days, [{ day: '2026-12-01', revenue: 150, receipts: 3 }], 'дни складываются')
   assert.strictEqual(p.contact, '+7 700')
   assert.ok(searchText(p).includes('улжан 2'), 'поиск находит точку по имени кассы')
-  // Истекает одна касса — истекает точка
+  // Истекает одна касса — истекает точка. Срок — одна строка: второй вызов
+  // day(5) мог попасть в следующую миллисекунду, и тест падал через раз.
+  const in5 = day(5)
   const [q] = groupByPoint([
     lic({ id: 'x', subject: 'x', customer: 'К1', point_id: 1, expires_at: day(40) }),
-    lic({ id: 'y', subject: 'y', customer: 'К2', point_id: 1, expires_at: day(5) }),
+    lic({ id: 'y', subject: 'y', customer: 'К2', point_id: 1, expires_at: in5 }),
   ], [], [{ id: 1, name: 'Точка' }])
-  assert.strictEqual(q.expires_at, day(5), 'срок точки — самый ранний из живых касс')
+  assert.strictEqual(q.expires_at, in5, 'срок точки — самый ранний из живых касс')
   console.log('список по точкам: OK')
 }
 
