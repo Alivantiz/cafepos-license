@@ -6,8 +6,6 @@ import { useEffect } from 'react'
 import { useApi } from '../api'
 import { Tag } from '../ui'
 
-export const brokenCount = (rows) => (rows || []).filter(r => !r.ok).length
-
 export default function Cloud({ onReload }) {
   const { data, error, loading, reload } = useApi('cloud')
   useEffect(() => { onReload?.(() => reload) }, [reload, onReload])

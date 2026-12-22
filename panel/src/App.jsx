@@ -4,14 +4,13 @@ import { Toasts, Confirms, Modal, toast, Seg, Icon, useMedia } from './ui'
 import Summary, { paidCount } from './views/Summary'
 import Clients from './views/Clients'
 import ClientCard from './views/ClientCard'
-import { actionableTrials } from './views/Trials'
 import Requests, { pendingCount } from './views/Requests'
 import Catalog from './views/Catalog'
 import Aliases from './views/Aliases'
 import Techcards from './views/Techcards'
 import Invoices, { ModelSheet } from './views/Invoices'
 import PayInfo from './views/PayInfo'
-import Cloud, { brokenCount } from './views/Cloud'
+import Cloud from './views/Cloud'
 import LicenseForm from './views/LicenseForm'
 import { PushSettings } from './push'
 import TabBar, { SettingsIcon } from './tabbar'
@@ -200,7 +199,6 @@ function Panel() {
   const reloadBadges = useCallback(() => {
     api('requests/list', { countOnly: true }).then(d =>
       setBadges(b => ({ ...b, requests: d.total ?? pendingCount(d.rows) }))).catch(() => {})
-    api('cloud').then(d => setBadges(b => ({ ...b, cloud: brokenCount(d.rows) }))).catch(() => {})
     // countOnly: бейджу нужно только число. Без него открытие панели тянуло
     // сотню распознанных накладных ВМЕСТЕ С ФОТО в base64.
     api('catalog/pending', { countOnly: true }).then(d =>
@@ -212,9 +210,6 @@ function Panel() {
     // Своды техкарт на проверку. Без SQL каталога в облаке — ошибка, бейджа нет
     api('techcards/list', { countOnly: true }).then(d =>
       setBadges(b => ({ ...b, techcards: d.total ?? 0 }))).catch(() => {})
-    // Кассы, сообщившие о беде, плюс само облако лицензий.
-    api('health').then(d =>
-      setBadges(b => ({ ...b, clients: (d.sos || 0) + (d.ok ? 0 : 1) }))).catch(() => {})
   }, [])
 
   // ОБЯЗАТЕЛЬНО useCallback. Стрелка прямо в JSX — новая функция на каждую
@@ -263,8 +258,9 @@ function Panel() {
   // Счётчик места — сумма счётчиков всего, что в нём лежит.
   const GROUP_BADGE = {
     summary: paidCount(data?.licenses),
-    // Облако живёт за баннером в «Клиентах» — его беда считается тут же.
-    clients: (badges.clients || 0) + (badges.cloud || 0) + actionableTrials(trials),
+    // У «Клиентов» бейджа нет (решение владельца 22.12.2026): сбои и сроки
+    // видны на «Сводке», об оплате приходит уведомление. Бейдж там только
+    // дублировал «Сводку» и горел от скрытых касс.
     requests: badges.requests || 0,
     goods: goodsBadge(badges),
   }
