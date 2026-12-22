@@ -1022,6 +1022,58 @@ async function testInvoiceCodes() {
       'ключ считается ровно как на кассе')
   }
 
+  // Повтор той же кнопки (двойной тап, вторая вкладка) не должен падать 409 на
+  // написании, которое только что завёл первый запрос (22.12.2026, «Глина\\60»).
+  // Пишем с ON CONFLICT DO NOTHING; пустой ответ — «уже было», не ошибка и не
+  // «новое». Две строки накладной, сходящиеся к одному написанию, — один запрос.
+  {
+    const real = global.fetch
+    const posts = []
+    global.fetch = async (url, init) => {
+      const u = String(url)
+      if (init?.method === 'POST' && u.includes('mon_invoice_aliases')) {
+        posts.push({ url: u, prefer: init.headers.Prefer, body: JSON.parse(init.body) })
+        // Первую строку успел завести параллельный запрос — облако её пропустило.
+        return new Response(posts.length === 1 ? '[]' : JSON.stringify([{ id: 11 }]), { status: 201 })
+      }
+      if (u.includes('mon_invoice_aliases')) return new Response('[]', { status: 200 })
+      return new Response(JSON.stringify([{ items: [
+        { name: 'Глина\\60', barcode: '6979203143798' },
+        { name: 'Пепси 0.5 / ШК: 4870204391237' },
+        { name: 'Пепси 0.5', barcode: '4605627012366' },   // то же написание, другой код
+      ] }]), { status: 200 })
+    }
+    const r = await call('/api/invoices/bindCodes', { id: 567 })
+    global.fetch = real
+    const d = await r.json()
+    assert.strictEqual(r.status, 200)
+    assert.strictEqual(d.error, null, 'повтор написания — не ошибка')
+    assert.strictEqual(posts.length, 2, 'одно написание — один запрос за вызов')
+    assert.ok(posts.every(p => p.url.includes('on_conflict=venue_id,raw_name_norm')), 'пишем по ключу словаря')
+    assert.ok(posts.every(p => /resolution=ignore-duplicates/.test(p.prefer)), 'повтор пропускается, а не перезаписывает')
+    assert.ok(posts.every(p => !('hits' in p.body)), 'hits не трогаем: его считают кассы')
+    assert.strictEqual(d.added, 1, 'новым считаем только то, что легло этим вызовом')
+    assert.strictEqual(d.names, 1)
+  }
+
+  // То же для ручной привязки строки: повтор не 502, а честная подсказка.
+  {
+    const real = global.fetch
+    global.fetch = async (url, init) => {
+      const u = String(url)
+      if (init?.method === 'PATCH' && u.includes('mon_ai_invoices')) return new Response(null, { status: 204 })
+      if (init?.method === 'POST' && u.includes('mon_invoice_aliases')) return new Response('[]', { status: 201 })
+      if (u.includes('mon_invoice_aliases')) return new Response('[]', { status: 200 })
+      return new Response(JSON.stringify([{ items: [{ name: 'Глина\\60', barcode: '6979203143798' }] }]), { status: 200 })
+    }
+    const r = await call('/api/invoices/bindOne', { id: 567, index: 0, barcode: '6979203143798' })
+    global.fetch = real
+    const d = await r.json()
+    assert.strictEqual(r.status, 200, 'повтор ручной привязки не падает')
+    assert.strictEqual(d.added, 0)
+    assert.ok(/уже привязан/.test(d.note), 'говорим, что код уже стоит и где его поменять')
+  }
+
   // Уже разобранное вендором накладная переписывать не смеет: ни привязанное
   // чужим кодом, ни отклонённое как мусор.
   {
