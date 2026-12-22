@@ -2003,7 +2003,13 @@ export default {
           const raw = []
           for (let from = 0; from < 20000; from += 1000) {
             const r = await sbFetch(
-              `${db2.url}/rest/v1/mon_invoice_aliases?status=eq.${st}&order=hits.desc,updated_at.desc&limit=1000&offset=${from}`,
+              // id в конце — обязательно. Без него порядок не однозначен:
+              // 13.12.2026 одним SQL одобрено 827 строк с одинаковыми hits и
+              // updated_at, и граница страницы в 1000 резала эту кучу как
+              // придётся. Одна строка попадала на обе страницы (а другая ни на
+              // одну), группировка видела её дважды — и «1 точка» становилась
+              // «2 точки», то есть бесспорной (22.12.2026).
+              `${db2.url}/rest/v1/mon_invoice_aliases?status=eq.${st}&order=hits.desc,updated_at.desc,id.asc&limit=1000&offset=${from}`,
               { headers: db2.headers })
             if (!r.ok) return json({ error: `Supabase: ${r.status} ${await r.text()}` }, 502)
             const part = await r.json()
@@ -2210,7 +2216,7 @@ export default {
           const off = Math.max(0, Number(page) || 0) * 200
           const qs = countOnly
             ? 'select=barcode&status=eq.pending&limit=1'
-            : `status=eq.pending&order=updated_at.desc&limit=200&offset=${off}${internalOnly ? INTERNAL_FILTER : ''}${sinceFilter(since)}`
+            : `status=eq.pending&order=updated_at.desc,barcode.asc,venue_id.asc&limit=200&offset=${off}${internalOnly ? INTERNAL_FILTER : ''}${sinceFilter(since)}`
           const r = await sbFetch(`${db2.url}/rest/v1/mon_barcodes?${qs}`, {
             headers: { ...db2.headers, Prefer: 'count=exact' }
           })
@@ -2295,9 +2301,11 @@ export default {
           // коды идут подряд и дубли схлопываются в пределах страницы. Сортировка
           // по дате нужна для разбора «что приехало недавно» — там дубли уже
           // могут разъехаться по страницам, это плата за свежесть сверху.
-          const order = sort === 'updated' ? 'updated_at.desc'
+          // Хвост barcode,venue_id (первичный ключ) — чтобы страницы не
+          // пересекались на строках с одинаковой датой (массовые правки).
+          const order = (sort === 'updated' ? 'updated_at.desc'
             : sort === 'stale' ? 'updated_at.asc'   // «сначала нетронутые»: то, что правил только что, уезжает в хвост
-            : 'barcode.asc'
+            : 'barcode.asc') + (sort === 'updated' || sort === 'stale' ? ',barcode.asc,venue_id.asc' : ',venue_id.asc')
           // 'hidden' — скрытые с касс (внутренние коды «2…», ревизия 13.12.2026):
           // кассы их не получают, но вендор должен их видеть и мочь вернуть.
           let qs = `status=eq.${review === 'hidden' ? 'hidden' : 'approved'}&order=${order}&limit=${per}&offset=${off}`
