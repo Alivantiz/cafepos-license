@@ -221,7 +221,9 @@ function Panel() {
   // отрисовку, а очереди держат её в зависимостях загрузки: загрузка →
   // счётчик → перерисовка → новая функция → снова загрузка. Получался
   // бесконечный поток запросов (ERR_INSUFFICIENT_RESOURCES).
-  const setCatalogCount = useCallback((n) => setBadges(b => ({ ...b, catalog: n })), [])
+  // Ниже нуля счётчик очереди быть не может; минус на капсуле — всегда ошибка
+  // подсчёта, а не новость для владельца.
+  const setCatalogCount = useCallback((n) => setBadges(b => ({ ...b, catalog: typeof n === 'number' ? Math.max(0, n) : n })), [])
   const setReviewCount = useCallback((n) => setBadges(b => ({ ...b, review: n })), [])
   const setAliasCount = useCallback((n) => setBadges(b => ({ ...b, aliases: n })), [])
   const setInvoiceCount = useCallback((n) => setBadges(b => ({ ...b, invoices: n })), [])

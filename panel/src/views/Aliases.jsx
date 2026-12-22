@@ -59,7 +59,11 @@ export default function Aliases({ onCounts, onReload }) {
   const readyCount = tab === 'pending' ? tabRows.filter(r => r.proposed).length : 0
   const rows = searching ? (found || []) : tabRows
   const afterChange = () => { reload(); if (searching) setSearchTick(t => t + 1) }
-  useEffect(() => { if (tab === 'pending') onCounts?.(data?.total ?? tabRows.length) }, [data, tab])
+  useEffect(() => {
+    // Счётчик — только от ответа своей вкладки (см. trustedCount ниже).
+    const own = !(data?.rows || []).some(r => r.status && r.status !== tab)
+    if (tab === 'pending' && own) onCounts?.(data?.total ?? tabRows.length)
+  }, [data, tab])
   useEffect(() => { setPage(0) }, [tab, q])
   // Сервер отдаёт ВСЕ написания (после схлопывания их в разы меньше строк),
   // а карточки рисуем страницами: тысяча карточек в DOM тормозит прокрутку,
@@ -69,7 +73,11 @@ export default function Aliases({ onCounts, onReload }) {
 
   // Бесспорные — те, где сами магазины с двух независимых точек привязали один
   // и тот же код (облако одобряет такие само; кнопка — для старых строк). Искать в них нечего, а разбирать по одной — терять вечер.
-  const trustedCount = tabRows.filter(r => r.trusted).length
+  // Только строки самой очереди. useApi держит ответ прошлой вкладки, пока
+  // грузится новая: после «Привязанных» кнопка на секунду считала бесспорными
+  // уже привязанные (у них код есть), и сервер, взяв настоящую очередь, честно
+  // отвечал «Одобрено: 0» на обещанные 168 (22.12.2026).
+  const trustedCount = tabRows.filter(r => r.trusted && r.status === 'pending').length
   const [approving, setApproving] = useState(false)
   const approveTrusted = async () => {
     if (!await confirmDialog({

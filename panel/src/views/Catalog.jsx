@@ -140,16 +140,31 @@ export default function Catalog({ mode, narrow, onCounts, onReviewCount, onReloa
       .map(x => x.r)
   }, [pending, orderSeen])
 
+  // Повторы ✓/✕ по одной карточке. Строка уходит из списка только после
+  // ответа сервера, а одобрение на сервере — просто status=approved, и повтор
+  // тоже «успешен». Без замка второй тап давал второй тост «Одобрено» и второй
+  // минус в счётчике: 22.12.2026 капсула «Новые» показала −1 при пустой
+  // очереди. inFlight — запрос по карточке идёт; decided — по ней уже решено с
+  // момента последней загрузки, считать её второй раз нельзя. Обе — ref:
+  // состояние React второй тап до перерисовки не видит.
+  const inFlight = useRef(new Set())
+  const decided = useRef(new Set())
+  const bulkLock = useRef(false)
+
   const loadPending = useCallback(async () => {
     if (mode !== 'new') return
     try {
       const d = await api('catalog/pending', { internalOnly, since, page: pendPage })
+      decided.current = new Set()
       setPending(d.rows || []); setPendTotal(d.total ?? null); setSimilar({}); setSel(new Set()); setAllQ(false); setCur(0)
       setOrderSeen(new Set(seenRef.current))
       counts.current?.(d.total ?? (d.rows || []).length)
     } catch (e) { toast.err(e.message) }
   }, [mode, internalOnly, since, pendPage])
   useEffect(() => { loadPending() }, [loadPending])
+  useEffect(() => {
+    if (mode === 'new' && typeof pendTotal === 'number') counts.current?.(pendTotal)
+  }, [mode, pendTotal])
 
   const loadSimilar = useCallback(async (r) => {
     const k = key(r)
@@ -183,6 +198,12 @@ export default function Catalog({ mode, narrow, onCounts, onReviewCount, onReloa
   }
 
   const decide = async (r, action) => {
+    const k = key(r)
+    if (inFlight.current.has(k) || decided.current.has(k)) return
+    inFlight.current.add(k)
+    try { await decideOnce(r, action, k) } finally { inFlight.current.delete(k) }
+  }
+  const decideOnce = async (r, action, k) => {
     // Спрашиваем только там, где вернуть нечем: отклонение — это DELETE.
     const undoable = !!String(r.name || '').trim()
     if (action === 'reject' && !undoable && !await confirmDialog({
@@ -197,11 +218,12 @@ export default function Catalog({ mode, narrow, onCounts, onReviewCount, onReloa
       else toast.ok(word)
       // Строку убираем на месте, а не перечитываем очередь: курсор остаётся,
       // под ним оказывается следующая.
-      const k = key(r)
+      decided.current.add(k)
       setPending(p => (p || []).filter(x => key(x) !== k))
+      // Капсулу обновляет эффект рядом с loadPending — от этого же числа, а не от снимка
+      // pendTotal в замыкании, который при быстрых тапах устаревал.
       setPendTotal(t => (typeof t === 'number' ? Math.max(0, t - 1) : t))
       setSel(s => { const n = new Set(s); n.delete(k); return n })
-      counts.current?.((pendTotal ?? 1) - 1)
     } catch (e) { toast.err(e.message) }
   }
 
@@ -217,6 +239,11 @@ export default function Catalog({ mode, narrow, onCounts, onReviewCount, onReloa
   }
 
   const bulk = async (action) => {
+    if (bulkLock.current) return
+    bulkLock.current = true
+    try { await bulkOnce(action) } finally { bulkLock.current = false }
+  }
+  const bulkOnce = async (action) => {
     let items = allQ ? null : (pending || []).filter(r => sel.has(key(r)))
     const n = allQ ? pendTotal : items.length
     if (!n) return
