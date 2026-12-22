@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 // Разбор ИИ-распознаваний накладных: фото, что распозналось, и решение —
 // «разобрано» (фото удаляется) или «удалить целиком».
 import { api, useApi, plural } from '../api'
@@ -171,20 +171,32 @@ export default function Invoices({ onReload, onCounts }) {
 
   // На медленной связи «Разобрано» нажимают дважды: второй запрос падал и
   // показывал ошибку поверх успеха. Блокируем строку на время запроса.
+  //
+  // busy — для вида (disabled), а сам замок — ref. Состояние React меняется
+  // только после перерисовки: два быстрых тапа оба видели busy === null, и
+  // «Привязать коды» уходило двумя запросами (22.12.2026: второй упал 409 на
+  // уже заведённом написании). ref меняется сразу, второй тап его увидит.
   const [busy, setBusy] = useState(null)
-  const review = async (id) => {
-    if (busy) return
-    setBusy(id)
-    try { await api('invoices/review', { id: Number(id) }); toast.ok('Готово — фото накладной удалено'); reload() }
-    catch (e) { toast.err(e.message) } finally { setBusy(null) }
+  const lock = useRef(false)
+  const once = async (id, fn) => {
+    if (lock.current) return
+    lock.current = true
+    if (id != null) setBusy(id)
+    try { await fn() } finally { lock.current = false; if (id != null) setBusy(null) }
   }
+  const review = (id) => once(id, async () => {
+    try { await api('invoices/review', { id: Number(id) }); toast.ok('Готово — фото накладной удалено'); reload() }
+    catch (e) { toast.err(e.message) }
+  })
   // Ручная привязка одной строки: «4605627000662 ?» → поправить цифру и
   // привязать, не уходя в «Названия».
   const [edit, setEdit] = useState(null)     // `${id}:${index}`
   const [val, setVal] = useState('')
   const [photo, setPhoto] = useState(null)  // снимок, открытый во весь экран
   const open = (id, i, code) => { setEdit(`${id}:${i}`); setVal(code || '') }
-  const bindOne = async (id, index) => {
+  // Enter в поле и кнопка «Привязать» — два пути к одному запросу: тот же замок.
+  // Строку не гасим (id = null): вид кнопок здесь не меняется.
+  const bindOne = (id, index) => once(null, async () => {
     try {
       const r = await api('invoices/bindOne', { id: Number(id), index, barcode: val })
       toast.ok(r.note || (r.checksum
@@ -192,13 +204,11 @@ export default function Invoices({ onReload, onCounts }) {
         : 'Привязано как есть — контрольная цифра у этого кода не сходится'))
       setEdit(null); reload()
     } catch (e) { toast.err(e.message) }
-  }
+  })
 
   // Коды из накладной — сразу в словарь написаний. Иначе владелец переписывает
   // те же цифры с фотографии руками, хотя распознавание их уже прочитало.
-  const bindCodes = async (id) => {
-    if (busy) return
-    setBusy(id)
+  const bindCodes = (id) => once(id, async () => {
     try {
       const r = await api('invoices/bindCodes', { id: Number(id) })
       // «Новых» — те, которых в словаре не было вовсе: они пришли прямо с этой
@@ -209,19 +219,20 @@ export default function Invoices({ onReload, onCounts }) {
           + (r.left ? ` — осталось ${r.left}, нажмите ещё раз` : '')
         : 'Ничего не изменилось — эти написания уже разобраны')
       reload()
-    } catch (e) { toast.err(e.message) } finally { setBusy(null) }
-  }
+    } catch (e) { toast.err(e.message) }
+  })
 
   const remove = async (id) => {
-    if (busy) return
+    if (lock.current) return
     if (!await confirmDialog({
       title: 'Удалить распознавание',
       message: 'Запись и фото накладной будут удалены без возможности вернуть.',
       confirmText: 'Удалить',
     })) return
-    setBusy(id)
-    try { await api('invoices/delete', { id: Number(id) }); toast.ok('Удалено'); reload() }
-    catch (e) { toast.err(e.message) } finally { setBusy(null) }
+    await once(id, async () => {
+      try { await api('invoices/delete', { id: Number(id) }); toast.ok('Удалено'); reload() }
+      catch (e) { toast.err(e.message) }
+    })
   }
 
   if (error) return <div className="card" style={{ borderColor: 'var(--bad)' }}>{error}</div>

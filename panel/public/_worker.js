@@ -398,10 +398,19 @@ function aliasState(st, keys) {
 
 // Строка словаря от самого вендора. venue_id общий («panel-owner») — точно так
 // же заводится карточка в «Каталоге»: это решение вендора, а не заявка точки.
+//
+// Пишем с ON CONFLICT DO NOTHING по ключу (venue_id, raw_name_norm). Сюда
+// приходим, только когда normStatuses не нашёл написания ни у одной точки, —
+// значит, строка panel-owner, появившаяся между проверкой и записью, заведена
+// параллельным запросом той же кнопки (двойной тап, повтор на плохой связи,
+// вторая вкладка). Падать на ней с 409 неверно: работа уже сделана. Перезаписывать
+// тоже нельзя — второй запрос мог нести другой код. hits не трогаем: он считает,
+// сколько раз КАССЫ встретили написание в накладных, а повтор панели — не встреча.
+// Ответ: added — строка легла именно этим запросом; error — причина словами.
 async function vendorAlias(db2, { keys, name, barcode, supplier }) {
-  const r = await sbFetch(`${db2.url}/rest/v1/mon_invoice_aliases`, {
+  const r = await sbFetch(`${db2.url}/rest/v1/mon_invoice_aliases?on_conflict=venue_id,raw_name_norm`, {
     method: 'POST',
-    headers: { ...db2.headers, Prefer: 'return=representation' },
+    headers: { ...db2.headers, Prefer: 'return=representation,resolution=ignore-duplicates' },
     body: JSON.stringify({
       venue_id: 'panel-owner',
       // Ключ берём последний: itemKeys отдаёт [с кодом внутри имени, без него],
@@ -416,7 +425,10 @@ async function vendorAlias(db2, { keys, name, barcode, supplier }) {
   })
   // Причину возвращаем словами: если облако не примет общий venue_id, кнопка
   // обязана сказать об этом, а не молча «ничего не изменилось».
-  return r.ok ? null : `Supabase: ${r.status} ${await r.text()}`
+  if (!r.ok) return { added: false, error: `Supabase: ${r.status} ${await r.text()}` }
+  // ignore-duplicates отдаёт только вставленные строки: пусто — уже была.
+  const rows = await r.json().catch(() => null)
+  return { added: !Array.isArray(rows) || rows.length > 0, error: null }
 }
 
 // Ключи одной строки накладной. Их два: старые строки очереди приехали с кодом
@@ -2695,6 +2707,10 @@ export default {
           const batch = pairs.slice(0, 40)
           const st = await normStatuses(db2, [...new Set(batch.flatMap(p => p.keys))])
           let bound = 0, names = 0, added = 0, addError = null
+          // Ключи, которые этот вызов уже завёл. Две строки накладной с разными
+          // ключами (код внутри имени и без) сводятся к одному написанию —
+          // второй запрос за ним лишь тратит подзапрос воркера.
+          const done = new Set()
           for (const p of batch) {
             const state = aliasState(st, p.keys)
             // Уже разобрано вендором (привязано или отклонено как мусор) —
@@ -2704,9 +2720,12 @@ export default {
             // пара «имя + код» на ней уже есть. Заводим сами, не дожидаясь, пока
             // на эту же строку споткнётся следующий магазин.
             if (state === 'absent') {
-              const err = await vendorAlias(db2, { keys: p.keys, name: p.clean || p.name, barcode: p.barcode })
-              if (err) addError ??= err
-              else { names++; added++ }
+              const key = p.keys[p.keys.length - 1]
+              if (done.has(key)) continue
+              done.add(key)
+              const res = await vendorAlias(db2, { keys: p.keys, name: p.clean || p.name, barcode: p.barcode })
+              if (res.error) addError ??= res.error
+              else if (res.added) { names++; added++ }
               continue
             }
             const patch = await sbFetch(aliasByNorms(db2, p.keys) + '&select=id', {
@@ -2763,8 +2782,14 @@ export default {
           // тут оба перед глазами, ждать чужой заявки незачем.
           if (state === 'absent') {
             const { raw, clean } = invoiceItemCode(it)
-            const err = await vendorAlias(db2, { keys, name: clean || raw, barcode: bc })
-            if (err) return json({ error: 'Не удалось завести написание в словаре. ' + err }, 502)
+            const res = await vendorAlias(db2, { keys, name: clean || raw, barcode: bc })
+            if (res.error) return json({ error: 'Не удалось завести написание в словаре. ' + res.error }, 502)
+            // Пусто — строку только что завёл параллельный запрос (двойной
+            // тап). Его код не переписываем: говорим, где поменять.
+            if (!res.added) {
+              return json({ ok: true, bound: 0, added: 0, checksum: validBarcode(bc),
+                note: 'Код у этого написания уже привязан. Поменять его можно в «Названиях» → «Привязанные».' })
+            }
             return json({ ok: true, bound: 1, added: 1, checksum: validBarcode(bc), note: null })
           }
           const patch = await sbFetch(aliasByNorms(db2, keys) + '&select=id', {
