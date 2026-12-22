@@ -689,22 +689,15 @@ async function testHealthRoute() {
     if (u.includes('/functions/v1/status')) {
       return new Response(JSON.stringify({ ok: false, signing_key: 'missing', table_licenses: 'ok', version: '7' }), { status: 200 })
     }
-    // Кассы, сообщившие о беде за неделю. Считать по одному last_sos_at нельзя:
-    // метка не гаснет, и починенный клиент неделю держал бы красную точку.
-    // Здесь одна касса ещё лежит (связи после SOS не было), вторая уже
-    // вылечилась — вышла на связь позже, чем кричала.
-    return new Response(JSON.stringify([
-      { id: 'A', last_sos_at: '2026-08-23T10:00:00Z', last_seen_at: '2026-08-23T09:00:00Z' },
-      { id: 'B', last_sos_at: '2026-08-23T10:00:00Z', last_seen_at: '2026-08-23T11:00:00Z' },
-    ]), { status: 200 })
+    return new Response('[]', { status: 200 })
   }
   const d = await (await call()).json()
   global.fetch = real
   assert.ok(asked[0].includes('/functions/v1/status'), 'спрашиваем функцию лицензий: ' + asked[0])
   assert.strictEqual(d.signing_key, 'missing', 'состояние ключа подписи доезжает до панели')
   assert.strictEqual(d.ok, false)
-  assert.strictEqual(d.sos, 1, 'считаем только НЕвылеченные: у второй кассы связь новее SOS')
-  assert.ok(asked.some(u => u.includes('last_sos_at=gte.')), 'считаем только свежие SOS')
+  // Бейдж «Клиентов» убран (22.12.2026) — лицензии здесь больше не спрашиваем.
+  assert.strictEqual(asked.length, 1, 'один запрос — только функция лицензий')
 
   const real2 = global.fetch
   global.fetch = async () => { throw new Error('нет связи') }

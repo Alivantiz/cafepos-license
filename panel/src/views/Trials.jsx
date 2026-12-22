@@ -24,10 +24,3 @@ export function trialState(r, now = Date.now()) {
 
 export const TRIAL_ORDER = { lapsed: 0, hot: 1, live: 2, quiet: 3, dead: 4 }
 
-/** Сколько триалов зовут к действию прямо сейчас — это и есть бейдж.
- *  Тихие и мёртвые не считаются: счётчик должен звать, а не мерить базу. */
-export function actionableTrials(rows) {
-  const now = Date.now()
-  return (rows || []).filter(r => r.status !== 'licensed')
-    .filter(r => ['lapsed', 'hot'].includes(trialState(r, now).key)).length
-}
