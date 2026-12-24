@@ -270,6 +270,7 @@ export default function Invoices({ onReload, onCounts }) {
               : <div className="thumb none"><span className="muted2">фото удалено</span></div>}
             <div className="body">
               <div className="t wrap">{r.supplier || 'Без поставщика'}</div>
+              {r.shop && <div className="m">Клиент: {r.shop}</div>}
               <div className="m">{n} {plural(n, ['позиция', 'позиции', 'позиций'])} · {when(r.created_at)}</div>
               {left > 0 && <div className="m">без кода {left}</div>}
             </div>

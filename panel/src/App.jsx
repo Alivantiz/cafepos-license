@@ -460,7 +460,7 @@ function Panel() {
 
         {cardAlone && card}
         {data && !cardAlone && view === 'summary' && (
-          <Summary data={cleanData} onOpen={open} onReload={setViewReload} onChanged={() => { reload(); reloadBadges() }}
+          <Summary data={cleanData} onCloud={() => setSheet('cloud')} onOpen={open} onReload={setViewReload} onChanged={() => { reload(); reloadBadges() }}
             onFilter={(f) => {
               setClientsFilter(f)
               // Плитка обещает число — забытый поиск или город его бы урезал
@@ -525,13 +525,15 @@ const shortModel = (s) => cap(String(s || '').replace(/^.*:/, '').replace(/^clau
 // Настройки: уведомления, тема, служебное (оплата, облако, модель накладных),
 // «Выйти» — отдельно и красным, а не рядом с темой той же кнопкой.
 function Settings({ theme, setTheme, onClose, onPay, onSheet }) {
-  const { data: health } = useApi('health')
+  // Тот же опрос, что в листе «Облако»: отдельная проверка одной функции писала
+  // «в порядке», когда лежала соседняя
+  const { data: cloud, error: cloudErr } = useApi('cloud')
+  const downN = cloud ? cloud.rows.filter(r => !r.ok).length : cloudErr ? 1 : 0
   const [model, setModel] = useState(null)
   useEffect(() => {
     api('invoices/models', {}).then(d => setModel(shortModel(d.models?.find(m => m.isCurrent)?.name || d.current || d.fallback) || 'по умолчанию'))
       .catch(() => setModel('—'))
   }, [])
-  const cloudBad = health && (health.signing_key === 'missing' || health.table_licenses === 'no_table' || health.error)
   return (
     <Modal title="Настройки" onClose={onClose}>
       <PushSettings />
@@ -539,9 +541,9 @@ function Settings({ theme, setTheme, onClose, onPay, onSheet }) {
       <div className="menu">
         <button className="it" onClick={onPay}>Оплата лицензии
           <span className="muted2">цена, Kaspi QR</span><span className="chev">{Icon.chevRight}</span></button>
-        <button className="it" onClick={() => onSheet('cloud')}>Облако лицензий
-          <span className="muted2" style={health ? { color: cloudBad ? 'var(--bad)' : 'var(--ok)' } : undefined}>
-            {!health ? '…' : cloudBad ? 'не в порядке' : 'в порядке'}</span>
+        <button className="it" onClick={() => onSheet('cloud')}>Облако
+          <span className="muted2" style={cloud || cloudErr ? { color: downN ? 'var(--bad)' : 'var(--ok)' } : undefined}>
+            {!cloud && !cloudErr ? '…' : downN ? 'не в порядке' : 'в порядке'}</span>
           <span className="chev">{Icon.chevRight}</span></button>
         <button className="it" onClick={() => onSheet('model')}>Модель для накладных
           <span className="muted2">{model ?? '…'}</span><span className="chev">{Icon.chevRight}</span></button>

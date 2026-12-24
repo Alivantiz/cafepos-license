@@ -22,14 +22,18 @@ export { monthMoney }
 /** Сколько «оплатили» ждут продления — это и есть счётчик на вкладке «Сводка». */
 export const paidCount = (licenses) => (licenses || []).filter(c => !c.hidden && paidClaim(c)).length
 
-export default function Summary({ data, onOpen, onFilter, onChanged, onReload }) {
+export default function Summary({ data, onOpen, onFilter, onChanged, onReload, onCloud }) {
   // Скрытые не участвуют в сводке ВООБЩЕ: тестовые кассы владельца, где чеки
   // пробиваются по сто тенге, тянули вниз средний чек всего парка и искажали
   // оборот — цифрам нельзя было верить.
   const licenses = (data.licenses || []).filter(c => !c.hidden)
   const trials = data.trials || []
   const req = useApi('requests/list')
-  useEffect(() => { onReload?.(() => req.reload) }, [req.reload, onReload])
+  // Легла облачная функция — у всех клиентов разом встали накладные или копии,
+  // а сами они позвонят не сразу
+  const cloud = useApi('cloud')
+  const down = (cloud.data?.rows || []).filter(r => !r.ok)
+  useEffect(() => { onReload?.(() => () => { req.reload(); cloud.reload() }) }, [req.reload, cloud.reload, onReload])
   const [renew, setRenew] = useState(null)
   const [renewOne, setRenewOne] = useState(false)
   const [approve, setApprove] = useState(null)
@@ -56,7 +60,7 @@ export default function Summary({ data, onOpen, onFilter, onChanged, onReload })
   // Касса сама сообщила о беде за последние сутки и с тех пор не ожила.
   // Кончившийся срок сюда не попадает: это неоплата, она в «Истекают»
   const broken = licenses.filter(c => sosActive(c, 1) && !isPaySos(c))
-  const todo = paid.length + requests.length + broken.length
+  const todo = paid.length + requests.length + broken.length + down.length
 
   // Свои деньги, а не чужие: сколько пришло в этом месяце и сколько ещё ждать
   // до его конца. Раньше считали скользящие 30 дней назад и вперёд — каждый
@@ -116,6 +120,16 @@ export default function Summary({ data, onOpen, onFilter, onChanged, onReload })
                   ? <button className="pill tint" onClick={() => onOpen({ subject: r.lapsed.id })}>К продлению</button>
                   : <button className="pill tint" onClick={() => setApprove(r)}>Одобрить</button>}
               </div>
+            ))}
+            {down.map(r => (
+              <button key={r.name} className="lr" onClick={onCloud}>
+                <span className="tile red">{Icon.cloud}</span>
+                <div className="body">
+                  <div className="t wrap">{cap(r.what)}</div>
+                  <div className="m">Не работает у всех · {r.verdict}</div>
+                </div>
+                <span className="chev">{Icon.chevRight}</span>
+              </button>
             ))}
             {/* Касса сама сообщила о беде за сутки и с тех пор не ожила */}
             {broken.map(c => (

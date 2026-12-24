@@ -487,8 +487,10 @@ async function testServerRoutes() {
   // /api/cloud опрашивает сами облачные функции — подменяем fetch, чтобы тест
   // не ходил в сеть и чтобы проверить РАЗБОР всех вариантов ответа.
   const realFetch = global.fetch
+  let blink = 1
   global.fetch = async (url) => {
     const u = String(url)
+    if (u.endsWith('/functions/v1/backup-url') && blink-- > 0) throw new Error('сеть моргнула')
     if (u.endsWith('/functions/v1/trial')) return new Response('{"error":"not found"}', { status: 404 })
     if (u.endsWith('/functions/v1/status')) return new Response('старый ответ без версии', { status: 200 })
     if (u.endsWith('/functions/v1/activate')) {
@@ -507,7 +509,8 @@ async function testServerRoutes() {
 
   assert.strictEqual(cloud.status, 200, '/api/cloud should answer 200')
   const cl = await cloud.json()
-  assert.strictEqual(cl.rows.length, 8, 'cloud check should probe all eight functions')
+  assert.strictEqual(cl.rows.length, 15, 'опрашиваются все функции, от которых зависят клиенты')
+  assert.strictEqual(cl.rows.find(r => r.name === 'backup-url').ok, true, 'секундный сбой — спросили второй раз, тревоги нет')
   const byName = Object.fromEntries(cl.rows.map(r => [r.name, r]))
   assert.strictEqual(byName.trial.verdict, 'не выложена', '404 should read as "not deployed"')
   assert.strictEqual(byName.status.verdict, 'старая версия — выложите заново', 'answer without a version should read as stale')
@@ -551,17 +554,19 @@ async function testMoneyOnce() {
     const hit = rows.filter(r => [...u.searchParams].every(p => fits(r, p)))
     if (init.method === 'POST') {
       if (name === 'license_renewals' && journalFails) return new Response('{}', { status: 500 })
-      const add = [].concat(JSON.parse(init.body)).map((r, i) => ({ id: 'N' + (rows.length + i + 1), created_at: at(0), ...r }))
+      const stamp = at(0)
+    const add = [].concat(JSON.parse(init.body)).map((r, i) => ({ id: 'N' + (rows.length + i + 1), created_at: stamp, ...r }))
       rows.push(...add)
       return new Response(JSON.stringify(add), { status: 201 })
     }
+    if (init.method === 'DELETE') { db[name] = rows.filter(r => !hit.includes(r)); return new Response(null, { status: 204 }) }
     if (init.method === 'PATCH') { hit.forEach(r => Object.assign(r, JSON.parse(init.body))); return new Response(JSON.stringify(hit), { status: 200 }) }
     if (name === 'licenses' && blip-- > 0) return new Response('{}', { status: 503 })
     return new Response(JSON.stringify(hit), { status: 200 })
   }
   const call = async (p, body) => {
     const r = await worker.fetch(new Request('https://x.test/api/' + p, { method: 'POST', headers: { 'x-panel-key': 'secret' }, body: JSON.stringify(body || {}) }),
-      { PANEL_PASSWORD: 'secret', SUPABASE_URL: 'https://db.test', SUPABASE_SERVICE_ROLE_KEY: 'k' })
+      { PANEL_PASSWORD: 'secret', SUPABASE_URL: 'https://db.test', SUPABASE_SERVICE_ROLE_KEY: 'k', MONITOR_SUPABASE_URL: 'https://mon.test', MONITOR_SUPABASE_SERVICE_ROLE_KEY: 'k' })
     return { status: r.status, ...(await r.json()) }
   }
   const left = (id) => Math.round((new Date(db.licenses.find(l => l.id === id).expires_at) - Date.now()) / D)
@@ -619,6 +624,24 @@ async function testMoneyOnce() {
     await call('points/renew', { point_id: 'P', days: 30, amount: 16000, seen })
     assert.deepStrictEqual(db.license_renewals.filter(r => r.amount).map(r => [r.license_id, r.amount]), [['a', 16000]], 'и дописывает оплату')
 
+    // Отмена последнего продления: срок назад, оплаты нет; повтор безвреден
+    db = { licenses: [{ id: 'A', customer: 'Кафе', expires_at: seen, revoked: false }] }
+    await call('renew', { id: 'A', days: 365, amount: 8000, seen })
+    const rid = db.license_renewals[0].id = 1
+    assert.strictEqual((await call('renew/undo', { id: 'A', renewal_id: rid })).status, 200)
+    assert.ok(left('A') === 2 && db.license_renewals.length === 0, 'срок и оплата вернулись')
+    assert.ok((await call('renew/undo', { id: 'A', renewal_id: rid })).already)
+    // После оплаты срок уже меняли — не трогаем
+    db.license_renewals = [{ id: 2, license_id: 'A', from_expires: at(-5), to_expires: at(25), created_at: at(0) }]
+    assert.strictEqual((await call('renew/undo', { id: 'A', renewal_id: 2 })).status, 409)
+    assert.ok(left('A') === 2 && db.license_renewals.length === 1)
+    // Точка откатывается целиком: у строк одной вставки одно время
+    const when = at(0), to = at(40)
+    db = { licenses: [{ id: 'a', customer: '1', expires_at: to }, { id: 'b', customer: '2', expires_at: to }],
+      license_renewals: [{ id: 3, license_id: 'a', amount: 16000, from_expires: at(10), to_expires: to, created_at: when }, { id: 4, license_id: 'b', from_expires: at(3), to_expires: to, created_at: when }] }
+    assert.strictEqual((await call('renew/undo', { id: 'b', renewal_id: 4 })).count, 2)
+    assert.ok(left('a') === 10 && left('b') === 3 && db.license_renewals.length === 0)
+
     // Выпуск: повтор без кода компьютера переспрашивает, вторая касса — можно
     db = { licenses: [] }
     const one = await call('issue', { customer: 'Кафе', days: 30, price: 8000, paid: true })
@@ -654,6 +677,19 @@ async function testMoneyOnce() {
     assert.ok(cl.licenses[0].paid_claim_at)
     assert.strictEqual(cl.licenses[0].receipts7, 7, 'неделя — семь дней, а не восемь')
     assert.ok(!('revenue7' in cl.licenses[0]), 'выручка в панель не уходит')
+    assert.ok(!('copy' in cl.licenses[0]), 'ключ не сдан — про копию молчим')
+    // Дата копии — самая свежая из нового и старого хранилища
+    db.venue_keys = [{ license_id: 'A', venue_id: 'V1', updated_at: at(-9) }]
+    db.mon_backup_files = []
+    db.mon_backups = [{ venue_id: 'V1', created_at: at(-15), size_bytes: 1000 }]
+    assert.ok(Math.round((Date.now() - new Date((await call('clients')).licenses[0].copy.at)) / D) === 15)
+    db.mon_backup_files = [{ venue_id: 'V1', created_at: at(-1), size_bytes: 5e6 }]
+    assert.strictEqual((await call('clients')).licenses[0].copy.size, 5e6)
+    db.mon_backup_files = db.mon_backups = []
+    assert.strictEqual((await call('clients')).licenses[0].copy, null, 'ключ есть, копии нет')
+    // Чья накладная
+    db.mon_ai_invoices = [{ id: 1, venue_id: 'V1', items: [], reviewed_at: null }, { id: 2, venue_id: 'V9', items: [], reviewed_at: null }]
+    assert.deepStrictEqual((await call('invoices/pending')).rows.map(r => r.shop), ['Кафе', null])
   } finally { global.fetch = real }
   console.log('деньги один раз, точка, первая оплата, заявки: OK')
 }

@@ -1179,7 +1179,7 @@ export default {
           // История продлений здесь же, а не отдельным запросом с карточки:
           // строк мало (одно продление на клиента в месяц), зато сводка может
           // сложить из них «получено за 30 дней» — свои деньги, а не чужие.
-          sbFetch(`${db.url}/rest/v1/license_renewals?select=license_id,days,amount,to_expires,created_at&order=created_at.desc&limit=500`, { headers: db.headers }),
+          sbFetch(`${db.url}/rest/v1/license_renewals?select=id,license_id,days,amount,from_expires,to_expires,created_at&order=created_at.desc&limit=500`, { headers: db.headers }),
         ])
         // Точки и отметка «ключ восстановления сдан» — без самих ключей: их
         // панель достаёт по одному кнопкой «Показать ключ», с записью в журнал.
@@ -1187,10 +1187,17 @@ export default {
         // Название магазина у пробной — из заявки на активацию: в самой таблице
         // trials его нет, и в сводке пробная висела кодом TRIAL-…, хотя имя
         // человек уже вписал. Не удалось прочитать — просто без названия.
-        const [pointsR, keysR, shopsR] = await Promise.all([
+        const mon = sb2(env)
+        const [pointsR, keysR, shopsR, filesR, oldR] = await Promise.all([
           sbFetch(`${db.url}/rest/v1/points?select=id,name,created_at&order=name.asc`, { headers: db.headers }),
-          sbFetch(`${db.url}/rest/v1/venue_keys?select=license_id,updated_at&limit=5000`, { headers: db.headers }),
+          sbFetch(`${db.url}/rest/v1/venue_keys?select=license_id,venue_id,updated_at&limit=5000`, { headers: db.headers }),
           sbFetch(`${db.url}/rest/v1/activation_requests?select=machine_id,shop&shop=not.is.null&limit=5000`, { headers: db.headers }),
+          // Когда касса последний раз сдала облачную копию. Кассы старых версий
+          // пишут в mon_backups — оттуда берём только дату, без самой копии.
+          // Облако монитора не ответило — список клиентов от этого не страдает.
+          ...['mon_backup_files', 'mon_backups'].map(t => mon.url
+            ? sbFetch(`${mon.url}/rest/v1/${t}?select=venue_id,created_at,size_bytes&limit=5000`, { headers: mon.headers }).catch(() => null)
+            : null),
         ])
         const points = pointsR.ok ? await pointsR.json() : []
         const shopOf = new Map()
@@ -1198,8 +1205,19 @@ export default {
           const name = String(a.shop || '').trim()
           if (name) shopOf.set(String(a.machine_id || '').trim().toUpperCase(), name)
         }
-        const keyAt = new Map()
+        // null — узнать не удалось: «копии нет» и «не знаем» — разные вещи
+        let copies = null
+        if (filesR?.ok && oldR?.ok) {
+          copies = new Map()
+          for (const f of [...await filesR.json(), ...await oldR.json()]) {
+            const was = copies.get(f.venue_id)
+            if (!was || new Date(was.at) < new Date(f.created_at)) copies.set(f.venue_id, { at: f.created_at, size: Number(f.size_bytes) || null })
+          }
+        }
+        const keyAt = new Map(), copyOf = new Map()
         for (const k of (keysR.ok ? await keysR.json() : [])) {
+          const f = copies?.get(k.venue_id)
+          if (f && (!copyOf.has(k.license_id) || new Date(copyOf.get(k.license_id).at) < new Date(f.at))) copyOf.set(k.license_id, f)
           if (!keyAt.has(k.license_id) || keyAt.get(k.license_id) < k.updated_at) keyAt.set(k.license_id, k.updated_at)
         }
         // Пока ALTER-ы не выполнили, запрос с этими колонками падает целиком — и
@@ -1265,7 +1283,9 @@ export default {
           }
         }
         const licenses = (await licR.json()).map(r =>
-          ({ ...decorate(r, r.id, 'license'), renewals: byRenewal.get(r.id) || [], key_at: keyAt.get(r.id) ?? null }))
+          ({ ...decorate(r, r.id, 'license'), renewals: byRenewal.get(r.id) || [], key_at: keyAt.get(r.id) ?? null,
+            // undefined — неизвестно: касса не сдала ключ или облако не ответило
+            copy: keyAt.has(r.id) && copies ? copyOf.get(r.id) ?? null : undefined }))
         // Один ПК — одна карточка. После активации касса перестаёт слать /trial
         // (license.service.ts: с лицензией работает /status), поэтому строка в
         // trials навсегда застывает в статусе «пробный» и клиент двоился — и в
@@ -1381,6 +1401,38 @@ export default {
           }).catch(() => {})
         }
         return json({ ok: true, aligned })
+      }
+
+      // --- Отменить последнее продление --------------------------------------
+      // Продлили не того или на год вместо месяца. Возвращаем прежний срок и
+      // убираем оплату. Точка записана одной вставкой — у её строк одно время
+      // создания, поэтому откатывается вся разом.
+      if (pathname === '/api/renew/undo') {
+        const { id, renewal_id } = await request.json()
+        if (!id || !Number(renewal_id)) return json({ error: 'Нужны id лицензии и номер продления' }, 400)
+        const J = `${db.url}/rest/v1/license_renewals`, L = `${db.url}/rest/v1/licenses`
+        const read = async (u) => { const r = await sbFetch(u, { headers: db.headers }); if (!r.ok) throw new Error(`Supabase: ${r.status}`); return r.json() }
+        const list = (ids) => ids.map(x => encodeURIComponent('"' + x + '"')).join(',')
+        try {
+          const [row] = await read(`${J}?id=eq.${Number(renewal_id)}&license_id=eq.${encodeURIComponent(id)}&select=id,from_expires,to_expires,created_at`)
+          if (!row) return json({ ok: true, already: true })     // повтор: уже отменено
+          if (!row.from_expires) return json({ error: 'Это первая оплата — срок до неё неизвестен' }, 400)
+          const batch = await read(`${J}?created_at=eq.${encodeURIComponent(row.created_at)}&to_expires=eq.${encodeURIComponent(row.to_expires)}&select=id,license_id,from_expires,to_expires`)
+          const lics = await read(`${L}?id=in.(${list(batch.map(b => b.license_id))})&select=id,customer,expires_at`)
+          // Сначала проверяем всех, потом меняем: откатить полточки хуже, чем ничего
+          const plan = batch.map(b => ({ ...b, lic: lics.find(l => l.id === b.license_id) })).filter(b => b.lic)
+          const moved = plan.find(b => !sameTime(b.lic.expires_at, b.to_expires) && !sameTime(b.lic.expires_at, b.from_expires))
+          if (moved) return json({ error: `Срок «${moved.lic.customer}» уже меняли после этой оплаты: сейчас ${moved.lic.expires_at ? 'до ' + ruDay(moved.lic.expires_at) : 'бессрочно'}` }, 409)
+          for (const b of plan) {
+            if (sameTime(b.lic.expires_at, b.from_expires)) continue
+            const r = await sbFetch(`${L}?id=eq.${encodeURIComponent(b.license_id)}&expires_at=eq.${encodeURIComponent(b.to_expires)}`, {
+              method: 'PATCH', headers: { ...db.headers, Prefer: 'return=minimal' }, body: JSON.stringify({ expires_at: b.from_expires }) })
+            if (!r.ok) throw new Error(`Supabase: ${r.status}`)
+          }
+          const del = await sbFetch(`${J}?id=in.(${batch.map(b => Number(b.id)).join(',')})`, { method: 'DELETE', headers: db.headers })
+          if (!del.ok) throw new Error(`Срок возвращён, но оплата не убралась (${del.status}) — нажмите ещё раз`)
+          return json({ ok: true, expires_at: row.from_expires, count: plan.length })
+        } catch (e) { return json({ error: String(e.message || e) }, 502) }
       }
 
       if (pathname === '/api/points/renew') {
@@ -1850,9 +1902,16 @@ export default {
           { name: 'trial',              base: db.url,  what: 'телеметрия пробных установок' },
           { name: 'pay-claim',          base: db.url,  what: 'касса: «Я оплатил» — пометка и push вендору' },
           { name: 'claude-usage',       base: db.url,  what: 'расход Claude API и push о низком остатке' },
+          { name: 'push-notify',        base: db.url,  what: 'уведомления на телефон: оплата, заявка, сбой' },
+          { name: 'venue-key',          base: db.url,  what: 'касса сдаёт ключ облачной копии' },
+          { name: 'pin-reset',          base: db.url,  what: 'код сброса PIN администратора' },
+          { name: 'services-usage',     base: db.url,  what: 'лимиты Supabase, Cloudflare и GitHub' },
           { name: 'parse-invoice',      base: mon.url, what: 'распознавание накладной по фото' },
+          { name: 'backup-url',         base: mon.url, what: 'облачные копии касс' },
+          { name: 'dish-photo',         base: mon.url, what: 'техкарта по фото блюда' },
+          { name: 'sup-sales',          base: mon.url, what: 'ответы о продажах в чате поддержки' },
         ]
-        const probe = async (f) => {
+        const ask = async (f) => {
           if (!f.base) return { name: f.name, what: f.what, ok: false, verdict: 'не задан адрес проекта' }
           try {
             const r = await sbFetch(`${f.base}/functions/v1/${f.name}`, { method: 'GET' })
@@ -1871,12 +1930,17 @@ export default {
             if (d.signing_key === 'missing') bad.push('не задан LICENSE_PRIVATE_KEY')
             if (d.paid_claim_column === 'missing') bad.push('нет колонки paid_claim_at — выполните schema.sql')
             if (d.admin_key === 'missing') bad.push('не задан ANTHROPIC_ADMIN_KEY')
-            if (d.sql === 'missing') bad.push('не выполнен SQL claude-usage из schema.sql')
+            if (d.sql === 'missing' || d.limit === 'missing') bad.push('не выполнен SQL этой функции')
+            if (d.ai_key === 'missing') bad.push('нет ключа Claude')
+            if (d.bucket && d.bucket !== 'ok') bad.push('нет хранилища копий')
             return { name: f.name, what: f.what, version: d.version, ok: bad.length === 0, verdict: bad.join(' · ') || 'работает' }
           } catch {
             return { name: f.name, what: f.what, ok: false, verdict: 'не отвечает' }
           }
         }
+        // Беду показывает «Сводка», поэтому спрашиваем дважды: секундный сбой —
+        // не поломка, а ложная тревога приучает её не читать.
+        const probe = async (f) => { const a = await ask(f); return a.ok || !f.base ? a : ask(f) }
         return json({ rows: await Promise.all(fns.map(probe)) })
       }
 
@@ -2640,6 +2704,17 @@ export default {
           if (!r.ok) return json({ error: `Supabase: ${r.status} ${await r.text()}` }, 502)
           const total = Number((r.headers.get('content-range') || '').split('/')[1])
           const rows = await r.json()
+          // Чья накладная: клиент звонит «криво распознало», а в очереди был
+          // только поставщик. Связь «заведение → лицензия» — через сданный ключ.
+          if (!countOnly && rows.length) {
+            try {
+              const quote = (xs) => [...new Set(xs)].filter(Boolean).map(x => encodeURIComponent('"' + String(x).replace(/["\\]/g, '') + '"')).join(',')
+              const get = async (p) => { const r2 = await sbFetch(`${db.url}/rest/v1/${p}`, { headers: db.headers }); return r2.ok ? r2.json() : [] }
+              const keys = await get(`venue_keys?venue_id=in.(${quote(rows.map(x => x.venue_id))})&select=license_id,venue_id`)
+              const lics = keys.length ? await get(`licenses?id=in.(${quote(keys.map(k => k.license_id))})&select=id,customer`) : []
+              for (const x of rows) x.shop = lics.find(l => keys.some(k => k.venue_id === x.venue_id && k.license_id === l.id))?.customer || null
+            } catch { /* имя — подсказка, без него накладная разбирается так же */ }
+          }
           // Кнопка «Привязать коды» и пометки у строк. Помечаем КАЖДУЮ строку:
           // без этого непонятно, почему кнопка обещает меньше кодов, чем видно
           // на фотографии, и грешат на панель.

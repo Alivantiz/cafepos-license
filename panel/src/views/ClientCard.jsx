@@ -319,7 +319,7 @@ export default function ClientCard({ c, kaspiPhone, cities, onBack, onChanged, o
 
           {!trial && (
             <Fold icon={Icon.receipt} title="Оплаты" val={renewals.length ? `${renewals.length} · ${money(paidTotal)}` : 'нет'}>
-              <History rows={renewals} />
+              <History c={c} rows={renewals} many={pointMembers.length > 1} onChanged={onChanged} />
             </Fold>
           )}
 
@@ -351,7 +351,7 @@ export default function ClientCard({ c, kaspiPhone, cities, onBack, onChanged, o
           )}
 
           {!trial && (
-            <Fold icon={Icon.cloud} title="Облачная копия" sub={c.key_at ? `ключ сдан ${fmtDate(c.key_at).slice(0, 5)}` : 'ключ не сдан'}>
+            <Fold icon={Icon.cloud} title="Облачная копия" sub={<CopyAge c={c} />}>
               <RestoreBlock c={c} licenses={licenses} onChanged={onChanged} />
             </Fold>
           )}
@@ -373,8 +373,27 @@ export default function ClientCard({ c, kaspiPhone, cities, onBack, onChanged, o
 
 // История продлений. Раньше от платежа не оставалось ничего, кроме сдвинутой
 // даты: сколько клиент уже заплатил и как давно он с нами — узнать было негде.
-function History({ rows }) {
+// Последнее продление можно отменить неделю: продлили не того или на год вместо
+// месяца. Старше — уже не промах, а история.
+function History({ c, rows, many, onChanged }) {
   const list = rows || []
+  const [busy, setBusy] = useState(false)
+  const last = list[0]
+  const canUndo = last?.id && last.from_expires && daysAgo(last.created_at) < 7
+    && new Date(c.expires_at || 0).getTime() === new Date(last.to_expires).getTime()
+  const undo = async () => {
+    const back = `Срок вернётся к ${fmtDate(last.from_expires)}`
+    if (busy || !await confirmDialog({
+      title: 'Отменить продление',
+      message: back + (last.amount ? `, ${money(last.amount)} уйдут из «Получено».` : '.')
+        + (new Date(last.from_expires) < new Date() ? ' Этот срок уже вышел — касса остановится.' : '')
+        + (many ? ' Если продлевали всю точку, отменится у всех её касс.' : ''),
+      confirmText: 'Отменить', cancelText: 'Оставить',
+    })) return
+    setBusy(true)
+    try { await api('renew/undo', { id: c.id, renewal_id: last.id }); toast.ok(`Отменено, срок снова до ${fmtDate(last.from_expires)}`) }
+    catch (e) { toast.err(e.message) } finally { setBusy(false); onChanged() }
+  }
   const total = list.reduce((s, r) => s + (r.amount || 0), 0)
   return (
     <div>
@@ -390,6 +409,7 @@ function History({ rows }) {
         </div>
       ))}
       {total > 0 && list.length > 1 && <div className="muted2" style={{ textAlign: 'right' }}>всего {money(total)}</div>}
+      {canUndo && <button type="button" className="pill bad" style={{ margin: '8px 0' }} disabled={busy} onClick={undo}>Отменить последнее</button>}
     </div>
   )
 }
@@ -878,6 +898,18 @@ function PinResetCode({ c }) {
 // ключ и свою копию (Настройки → Бэкапы → «Восстановить через разработчика»).
 const AUDIT_RU = { allow: 'разрешено восстановление', reveal: 'просмотр ключа', fetch: 'касса забрала ключ', deposit_new: 'касса сдала ключ', deposit_conflict: 'пришёл другой ключ — оставлен прежний',
   unbind: 'отвязана от компьютера', keys_copied_in: 'ключи перенесены сюда', keys_copied_out: 'ключи перенесены на другую лицензию' }
+// Есть ли с чего восстановить кассу, если компьютер сгорит. Красное — касса на
+// связи, а копия старая: выключенной кассе копировать нечего.
+function CopyAge({ c }) {
+  if (!c.key_at) return 'ключ не сдан'
+  if (c.copy === undefined) return 'дата копии неизвестна'
+  const online = (daysAgo(c.last_seen_at) ?? 99) <= 2
+  if (!c.copy) return <span className={online ? 't-red' : ''}>копии нет</span>
+  const old = online && daysAgo(c.copy.at) > 3
+  const mb = c.copy.size ? ` · ${Math.max(1, Math.round(c.copy.size / 1048576))} МБ` : ''
+  return <span className={old ? 't-red' : ''}>{agoText(c.copy.at)}{mb}</span>
+}
+
 function RestoreBlock({ c, licenses = [], onChanged }) {
   const [busy, setBusy] = useState(false)
   const [shown, setShown] = useState(null)
