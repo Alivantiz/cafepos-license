@@ -1500,7 +1500,7 @@ export default {
       // vendor_settings лицензий. Без save — только посчитать.
       if (pathname === '/api/claude/usage') {
         const body = await request.json().catch(() => ({}))
-        const payload = body && 'save' in body ? { save: body.save } : {}
+        const payload = body && 'save' in body ? { save: body.save } : body && 'saveMain' in body ? { saveMain: body.saveMain } : {}
         let r
         try {
           r = await fetch(`${db.url}/functions/v1/claude-usage`, {

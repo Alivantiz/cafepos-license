@@ -6,6 +6,8 @@
 // Цифры считает облачная функция claude-usage (админский ключ Anthropic — только
 // у неё). Остатка у Anthropic в API нет: вендор вписывает, сколько стало на
 // счёте после пополнения и когда, функция вычитает расход с этого дня.
+// Счетов два: запасной — как описано; основной (кредиты подписки, 100 $ в месяц)
+// приходит полем main: остаток и дату обновления вендор вписывает один раз.
 // Мало (ниже порога или хватит меньше чем на неделю) — push на телефон раз в
 // сутки, его шлёт push-notify.
 import { useEffect, useState } from 'react'
@@ -16,6 +18,8 @@ export const usd = (n) => (n == null || !Number.isFinite(Number(n)) ? '—' : '$
 const dm = (iso) => (iso ? iso.slice(8, 10) + '.' + iso.slice(5, 7) : '')
 
 const MONTHS = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек']
+
+const dayMonth = (iso) => { const t = new Date(iso); return `${t.getDate()} ${MONTHS[t.getMonth()]}` }
 
 /** До какого числа хватит при среднем расходе: «24 янв». now — для тестов. */
 export function untilDate(b, now = Date.now()) {
@@ -74,48 +78,108 @@ export default function ClaudeUsage() {
   const b = d?.balance
   const set = (k) => (e) => setForm(f => ({ ...f, [k]: e.target.value }))
   const low = b?.low ? ' red' : ''
+  // Два счёта — две стороны одной карточки (решение владельца 25.12.2026): тап
+  // переворачивает. Открыта та, с которой сейчас списывают: перешли на
+  // запасной — это видно сразу, а не после переворота.
+  const main = d?.main
+  const [side, setSide] = useState(null)
+  const back = !main || (side ?? (main.active === false ? 'back' : 'front')) === 'back'
+  const flip = () => { setSide(back ? 'front' : 'back'); setEdit(false); setEditMain(null) }
+  // Остаток основного ещё не вписан — поля открыты сразу, как у запасного
+  const [editMain, setEditMain] = useState(null)
+  const [mf, setMf] = useState({})
+  const mLeft = mf.left ?? (main?.left_usd == null ? '' : main.left_usd.toFixed(2))
+  const mRenews = mf.renews ?? main?.renews_at ?? ''
+  const mainOpen = !!main && !main.error && !back && (editMain ?? main.left_usd == null)
+  const saveMain = async () => {
+    const left = mLeft === '' ? NaN : Number(String(mLeft).replace(',', '.'))
+    if (!(left >= 0) || !/^\d{4}-\d{2}-\d{2}$/.test(mRenews)) { toast.err('Впишите остаток и дату обновления'); return }
+    setBusy(true)
+    try { setFresh(await api('claude/usage', { saveMain: { left_usd: left, renews_at: mRenews } })); setMf({}); setEditMain(null); toast.ok('Сохранено') }
+    catch (e) { toast.err(e.message) } finally { setBusy(false) }
+  }
+  const pen = () => {
+    if (back) { setEdit(e => !e); return }
+    setMf({}); setEditMain(!mainOpen)
+  }
+  const sums = (x) => (
+    <div className="foot">
+      день <b>{usd(x.avg_daily_usd)}</b><span className="sep">·</span>месяц <b>{usd(x.month.usd)}</b><span className="sep">·</span>вчера <b>{usd(x.yesterday_usd)}</b>
+    </div>
+  )
+  const spare = d?.ok && (
+    <>
+      <div className="cells">
+        <div className="cell">
+          <div className="cell-l">На счёте</div>
+          <div className={'cell-n' + low}>{b ? usd(b.remaining_usd) : '—'}</div>
+          <div className="cell-c">{d.budget ? `с ${dm(d.budget.topup_at)}${d.through ? ' по ' + dm(d.through) : ''}` : '—'}</div>
+        </div>
+        <div className="cell">
+          <div className="cell-l">Хватит до</div>
+          <div className={'cell-n' + low}>{untilDate(b)}</div>
+          <div className="cell-c">{untilSub(b)}</div>
+        </div>
+      </div>
+      {sums(d)}
+      {b?.clamped && (
+        <div className="muted2" style={{ color: 'var(--amber)', padding: '0 16px 12px' }}>
+          Пополнение старше истории Anthropic (год, не раньше 2026) — расход посчитан не весь. Впишите свежее.
+        </div>
+      )}
+    </>
+  )
+  const renewIn = main?.renews_at ? Math.max(0, Math.ceil((new Date(main.renews_at) - Date.now()) / 86400000)) : null
   return (
     <section className="sect">
-      {/* Счетов у вендора два; здесь — запасной. По основному цифр у панели
-          нет, поэтому не показываем ноль, а даём ссылку в кабинет. */}
-      <h2 className="sect-h">Claude API · запасной счёт</h2>
+      <h2 className="sect-h">Claude API{main && <span className="which" key={back ? 'b' : 'f'}>{back ? 'запасной' : 'основной'}</span>}
+        {(back || !main.error) && <button type="button" className="ib sm gray aside" aria-label="Вписать остаток" title="Вписать остаток" onClick={pen}>{Icon.pencil}</button>}
+      </h2>
       <LoadState error={q.error} loading={q.loading} has={!!d} onRetry={q.reload} />
-      <div className="list">
-        {d?.error && <div className="card" style={{ color: 'var(--red)' }}>{d.error}</div>}
-
-        {d?.ok && (
-          <>
-            {/* Две крупные цифры — всё, что нужно знать про счёт: сколько на нём и
-                до какого числа хватит. Графики и разбивку по моделям убрали: ключ
-                один, модель почти одна, а столбики ничего не добавляли к тексту
-                (решение владельца 16.12.2026) */}
-            <div className="cells">
-              {/* Правка — тапом по «На счёте», без пояснений: панелью пользуется
-                  только вендор (решение владельца 16.12.2026) */}
-              <button type="button" className="cell" onClick={() => setEdit(e => !e)} aria-expanded={editing}>
-                <div className="cell-l">На счёте<span aria-hidden className="pen" style={{ display: 'inline-flex', marginLeft: 3 }}>{Icon.pencil}</span></div>
-                <div className={'cell-n' + low}>{b ? usd(b.remaining_usd) : '—'}</div>
-                <div className="cell-c">{d.budget ? `с ${dm(d.budget.topup_at)}${d.through ? ' по ' + dm(d.through) : ''}` : '—'}</div>
-              </button>
-              <div className="cell">
-                <div className="cell-l">Хватит до</div>
-                <div className={'cell-n' + low}>{untilDate(b)}</div>
-                <div className="cell-c">{untilSub(b)}</div>
+      {d?.error && <div className="card" style={{ color: 'var(--red)' }}>{d.error}</div>}
+      {d?.ok && !main && <div className="list">{spare}</div>}
+      {d?.ok && main && (
+        <button type="button" className={'flip' + (back ? ' turned' : '')} onClick={flip}
+          aria-label={back ? 'Запасной счёт. Показать основной' : 'Основной счёт. Показать запасной'}>
+          <div className="flip-in">
+            <div className="list face" aria-hidden={back}>
+              <div className="cells">
+                <div className="cell">
+                  <div className="cell-l">Осталось</div>
+                  <div className={'cell-n' + (main.active === false ? ' red' : '')}>{usd(main.left_usd)}</div>
+                  <div className="cell-c">{main.active === false ? 'платит запасной' : main.error ? '—' : main.left_usd == null ? 'впишите остаток' : `из ${usd(main.of_usd).replace('.00', '')}`}</div>
+                </div>
+                <div className="cell">
+                  <div className="cell-l">Обновится</div>
+                  <div className="cell-n">{main.renews_at ? dayMonth(main.renews_at) : '—'}</div>
+                  <div className="cell-c">{renewIn == null ? '—' : `через ${renewIn} дн`}</div>
+                </div>
               </div>
+              {main.error ? <div className="foot" style={{ color: 'var(--red)' }}>Claude не отдал расход основного счёта</div> : sums(main)}
             </div>
-            <div className="foot">
-              день <b>{usd(d.avg_daily_usd)}</b><span className="sep">·</span>месяц <b>{usd(d.month.usd)}</b><span className="sep">·</span>вчера <b>{usd(d.yesterday_usd)}</b>
-            </div>
-            {b?.clamped && (
-              <div className="muted2" style={{ color: 'var(--amber)', padding: '0 16px 12px' }}>
-                Пополнение старше истории Anthropic (год, не раньше 2026) — расход посчитан не весь. Впишите свежее.
-              </div>
-            )}
-          </>
-        )}
-
-        {form && editing && (
-          <div className="foot" style={{ color: 'inherit' }}>
+            <div className="list face back" aria-hidden={!back}>{spare}</div>
+          </div>
+          <span className="dots" aria-hidden="true"><i className={back ? '' : 'on'} /><i className={back ? 'on' : ''} /></span>
+        </button>
+      )}
+      {mainOpen && (
+        <div className="list" style={{ marginTop: 8 }}><div className="foot" style={{ color: 'inherit', paddingTop: 12 }}>
+          <div className="row" style={{ gap: 8, alignItems: 'flex-end', flexWrap: 'nowrap' }}>
+            <label style={{ flex: '1 1 0', minWidth: 0 }}>
+              <div className="muted2" style={{ marginBottom: 4 }}>Осталось сейчас $</div>
+              <input value={mLeft} onChange={e => setMf(x => ({ ...x, left: e.target.value }))} inputMode="decimal" style={{ width: '100%' }} />
+            </label>
+            <label style={{ flex: '1.3 1 0', minWidth: 0, overflow: 'hidden' }}>
+              <div className="muted2" style={{ marginBottom: 4 }}>Обновится</div>
+              <input type="date" value={mRenews} onChange={e => setMf(x => ({ ...x, renews: e.target.value }))}
+                style={{ width: '100%', minWidth: 0, maxWidth: '100%', boxSizing: 'border-box' }} />
+            </label>
+          </div>
+          <button className="pill pri" style={{ marginTop: 12 }} disabled={busy} onClick={saveMain}>Сохранить</button>
+        </div></div>
+      )}
+      {form && editing && (!main || back) && <div className="list" style={{ marginTop: 8 }}>
+          <div className="foot" style={{ color: 'inherit', paddingTop: 12 }}>
             <div className="row" style={{ gap: 8, alignItems: 'flex-end', flexWrap: 'nowrap' }}>
               <label style={{ flex: '1 1 0', minWidth: 0 }}>
                 <div className="muted2" style={{ marginBottom: 4 }}>Сумма $</div>
@@ -141,10 +205,7 @@ export default function ClaudeUsage() {
             )}
             <button className="pill pri" style={{ marginTop: 12 }} disabled={busy} onClick={save}>Сохранить</button>
           </div>
-        )}
-        <a className="foot linkrow" href="https://platform.claude.com/usage" target="_blank" rel="noreferrer">
-          основной счёт<span className="chev">{Icon.up}</span></a>
-      </div>
+      </div>}
     </section>
   )
 }

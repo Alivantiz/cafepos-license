@@ -956,3 +956,17 @@ table.dense tr.simtr td { border-top: 0; padding-top: 0; }
 .svc-more[open] > summary .chev { transform: rotate(180deg); }
 .svc-foot { display: block; background: none; border: 0; padding: 0; margin: 8px 4px; font: inherit;
   font-size: 13px; color: var(--label-2); cursor: pointer; text-align: left; }
+
+/* Два счёта Claude — две стороны карточки. Переворот только transform; просили
+   меньше движения — стороны меняются без поворота. */
+.sect-h .which { margin-left: 8px; font: 400 15px/1.2 var(--font); color: var(--label-2); letter-spacing: -.01em; }
+.flip { display: block; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; perspective: 1100px; -webkit-tap-highlight-color: transparent; }
+.flip-in { display: grid; transform-style: preserve-3d; transition: transform .52s cubic-bezier(.3,.7,.2,1); }
+.flip.turned .flip-in { transform: rotateY(180deg); }
+.flip .face { grid-area: 1 / 1; backface-visibility: hidden; -webkit-backface-visibility: hidden; }
+.flip .face.back { transform: rotateY(180deg); }
+.flip:active .flip-in { transition-duration: .52s; }
+.flip .dots { display: flex; justify-content: center; gap: 6px; padding: 10px 0 0; }
+.flip .dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--label-3); opacity: .5; transition: opacity .2s; }
+.flip .dots i.on { background: var(--label); opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .flip-in { transition: none; } }

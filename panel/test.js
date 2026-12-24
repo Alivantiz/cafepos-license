@@ -2762,6 +2762,13 @@ async function testClaudeUsage() {
     seen.length = 0
     await call({ save: { topup_usd: 50, topup_at: '2026-12-01', threshold_usd: 10 }, лишнее: 1 })
     assert.deepStrictEqual(JSON.parse(seen[0].init.body), { save: { topup_usd: 50, topup_at: '2026-12-01', threshold_usd: 10 } }, 'пересылаем только save')
+    // Основной счёт (кредиты подписки): остаток — тем же путём, main — как есть
+    seen.length = 0
+    answer = { ...data, main: { left_usd: 99.99, of_usd: 100, renews_at: '2027-01-14', active: true, avg_daily_usd: 0, yesterday_usd: 0, month: { usd: 0 } } }
+    const rm = await (await call({ saveMain: { left_usd: 99.99, renews_at: '2027-01-14' }, лишнее: 1 })).json()
+    assert.deepStrictEqual(JSON.parse(seen[0].init.body), { saveMain: { left_usd: 99.99, renews_at: '2027-01-14' } }, 'пересылаем только saveMain')
+    assert.strictEqual(rm.main.left_usd, 99.99)
+    answer = data
 
     // Ошибки настройки — 200 с текстом и настройками: блок даёт поправить пополнение
     answer = { ok: false, reason: 'no_admin_key', budget: data.budget }
