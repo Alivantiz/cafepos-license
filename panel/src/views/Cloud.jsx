@@ -4,15 +4,12 @@ import { useEffect } from 'react'
 // боком: trial не была выложена, таблица оставалась пустой, и это читалось
 // как «демо никто не ставит».
 import { useApi } from '../api'
-import { Tag } from '../ui'
-
-export const brokenCount = (rows) => (rows || []).filter(r => !r.ok).length
+import { Tag, LoadState } from '../ui'
 
 export default function Cloud({ onReload }) {
   const { data, error, loading, reload } = useApi('cloud')
   useEffect(() => { onReload?.(() => reload) }, [reload, onReload])
-  if (error) return <div className="card" style={{ borderColor: 'var(--bad)' }}>{error}</div>
-  if (loading && !data) return <div className="empty">Опрашиваю функции…</div>
+  if (error || !data) return <LoadState error={error} loading={loading} onRetry={reload} />
   const rows = data?.rows || []
   if (!rows.length) return <div className="empty">Функции не опрошены — проверьте настройки проектов Supabase</div>
   return (

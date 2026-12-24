@@ -1,8 +1,11 @@
-// Мелкие кирпичики панели. Своя графика вместо библиотеки: линия по тридцати
-// точкам — это два десятка строк, а библиотека тянет сотни килобайт в бандл.
-import { useEffect, useRef, useState } from 'react'
+// Мелкие кирпичики панели. Без библиотеки компонентов: их тут два десятка,
+// а библиотека тянет сотни килобайт в бандл.
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { money } from './api'
+
+// До первой отрисовки, без мигания; в тесте (без окна) React на него ругается.
+export const useLayout = typeof window === 'undefined' ? useEffect : useLayoutEffect
 
 /**
  * Копирование одним значком. Слово «копировать» рядом с кодом лицензии не
@@ -21,16 +24,23 @@ export function CopyBtn({ text, title = 'Скопировать' }) {
         // копировал» полезно видеть на самом месте.
         setDone(true); setTimeout(() => setDone(false), 1600)
       }}>
-      {done
-        ? <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-          strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M20 6 9 17l-5-5" />
-        </svg>
-        : <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-          strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <rect x="9" y="9" width="11" height="11" rx="2" />
-          <path d="M5 15V5a2 2 0 0 1 2-2h10" />
-        </svg>}
+      {done ? Icon.check : Icon.copy}
+    </button>
+  )
+}
+
+/** Код во всю ширину карточки: длинный код в ячейке справа рвался на три
+ *  строки. Нажатие в любое место строки копирует. */
+export function CopyRow({ label, text }) {
+  const [done, setDone] = useState(false)
+  return (
+    <button type="button" className="copyrow" aria-label={`Скопировать: ${label}`} onClick={() => {
+      navigator.clipboard?.writeText(text)
+      toast.ok('Скопировано')
+      setDone(true); setTimeout(() => setDone(false), 1600)
+    }}>
+      <span><small>{label}</small><span className="mono">{text}</span></span>
+      {done ? Icon.check : Icon.copy}
     </button>
   )
 }
@@ -97,6 +107,31 @@ export function Tenge({ n, short }) {
   return <>{s.replace(/ ₸$/, '')}<span className="cur">₸</span></>
 }
 
+/** Сумма с разрядами: «12 000», а не «12000» — ноль лишний или нет, видно
+ *  сразу. Наружу отдаёт голые цифры строкой. big — крупно, главное поле листа. */
+export function MoneyInput({ value, onChange, big, ...rest }) {
+  const el = useRef(null)
+  const tailLen = useRef(null)     // сколько цифр справа от курсора — их не сдвигаем
+  const text = value === '' || value == null ? '' : Number(value).toLocaleString('ru-RU')
+  useLayout(() => {
+    if (tailLen.current == null || !el.current) return
+    let i = text.length
+    for (let n = tailLen.current; i > 0 && n > 0; i--) if (/\d/.test(text[i - 1])) n--
+    el.current.setSelectionRange(i, i)
+    tailLen.current = null
+  }, [text])
+  return (
+    <div className={'moneyin' + (big ? ' big' : '')}>
+      <input ref={el} inputMode="numeric" value={text} {...rest} onChange={e => {
+        tailLen.current = e.target.value.slice(e.target.selectionStart).replace(/\D/g, '').length
+        onChange(e.target.value.replace(/\D/g, '').slice(0, 9))
+      }} />
+      {/* ₸ — сразу за числом: невидимая копия числа отодвигает его на место */}
+      {text && <span aria-hidden="true"><i>{text}</i>₸</span>}
+    </div>
+  )
+}
+
 /** Первая буква заглавная: «кафе» → «Кафе» в подписи строки. */
 export const cap = (s) => (s ? String(s)[0].toUpperCase() + String(s).slice(1) : s)
 
@@ -104,41 +139,9 @@ export function Tag({ tone, children }) {
   return <span className={'tag' + (tone ? ' ' + tone : '')}><i className="dot" />{children}</span>
 }
 
-/**
- * Раскладка по календарю. usage_daily НЕ содержит дней без продаж, поэтому
- * рисовать по порядку точек нельзя: заведение, отработавшее четыре дня из
- * тридцати, давало такую же гладкую линию, как работавшее каждый день, а
- * провал «пять дней стояли» не был виден вовсе — хотя именно его и ищут.
- */
-export function calendar(days, tail) {
-  if (!days || !days.length) return []
-  const byDay = new Map(days.map(d => [d.day, d.revenue]))
-  const last = new Date(days[days.length - 1].day + 'T00:00:00Z')
-  const out = []
-  for (let i = tail - 1; i >= 0; i--) {
-    const t = new Date(last.getTime() - i * 86400000).toISOString().slice(0, 10)
-    out.push({ day: t, revenue: byDay.get(t) || 0 })
-  }
-  // Хвост обрезаем по первому дню, о котором вообще есть данные: у нового
-  // клиента иначе рисовались бы три недели нулей до его появления.
-  const from = days[0].day
-  return out.filter(d => d.day >= from)
-}
-
-/** Та же линия, но в размер ячейки таблицы. */
-export function Spark({ days }) {
-  if (!days || days.length < 2) return <span className="muted2">—</span>
-  const w = 84, h = 22
-  const max = Math.max(...days.map(d => d.revenue), 1)
-  const pts = days.map((d, i) =>
-    `${(i * w / (days.length - 1)).toFixed(1)},${(h - 2 - (d.revenue / max) * (h - 4)).toFixed(1)}`)
-  return (
-    <svg className="spark" viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" aria-hidden="true">
-      <polyline points={pts.join(' ')} fill="none" stroke="var(--accent)" strokeWidth="1.5"
-        vectorEffect="non-scaling-stroke" />
-    </svg>
-  )
-}
+/** Без движения: просили в системе, широкий экран или нет окна (тест). */
+export const calm = () => typeof matchMedia !== 'function'
+  || !matchMedia('(max-width: 860px) and (prefers-reduced-motion: no-preference)').matches
 
 /**
  * Окно панели. На компьютере — по центру, как раньше; на телефоне — лист снизу
@@ -146,7 +149,7 @@ export function Spark({ days }) {
  * вниз за «ручку» или крестиком. Смахивание — только с ручки и шапки: тянуть за
  * тело формы значило бы закрывать лист каждый раз, когда прокручиваешь поля.
  */
-export function Modal({ title, onClose, children, keepOpen }) {
+export function Modal({ title, sub, onClose, children, keepOpen }) {
   useEffect(() => {
     const esc = e => { if (e.key === 'Escape' && !keepOpen) onClose() }
     addEventListener('keydown', esc)
@@ -154,6 +157,21 @@ export function Modal({ title, onClose, children, keepOpen }) {
   }, [onClose, keepOpen])
   const box = useRef(null)
   const drag = useRef(null)
+  // Лист уезжает вниз КОПИЕЙ: само окно закрывается сразу, как и раньше, а
+  // движение доигрывает снимок. Поэтому не важно, чем закрыли — крестиком,
+  // «Готово» или выбором строки, — и второй тап по уходящему ничего не делает.
+  useLayout(() => {
+    const el = box.current.parentNode
+    return () => {
+      if (calm()) return
+      const g = el.cloneNode(true)
+      g.classList.add('ghost'); g.inert = true
+      g.firstChild.removeAttribute('role')
+      el.after(g)
+      g.querySelector('.modal-body').scrollTop = el.querySelector('.modal-body').scrollTop
+      setTimeout(() => g.remove(), 220)
+    }
+  }, [])
   const onTouchStart = (e) => { drag.current = { y: e.touches[0].clientY, dy: 0 } }
   const onTouchMove = (e) => {
     const d = drag.current
@@ -186,7 +204,7 @@ export function Modal({ title, onClose, children, keepOpen }) {
           onTouchEnd={onTouchEnd} onTouchCancel={onTouchEnd}>
           <div className="grab" aria-hidden="true" />
           <div className="row" style={{ alignItems: 'flex-start', flexWrap: 'nowrap' }}>
-            <h3 style={{ flex: 1, minWidth: 0 }}>{title}</h3>
+            <h3 style={{ flex: 1, minWidth: 0 }}>{title}{sub && <small>{sub}</small>}</h3>
             <button className="xbtn" onClick={onClose} aria-label="Закрыть" title="Закрыть">{Icon.x}</button>
           </div>
         </div>
@@ -228,7 +246,6 @@ export function ActionMenu({ title, items, onClose }) {
           ))}
         </div>
       )}
-      <button className="bigbtn sec" onClick={onClose}>Закрыть</button>
     </Modal>
   )
 }
@@ -243,6 +260,67 @@ export function Seg({ value, onChange, opts, label }) {
       ))}
     </div>
   )
+}
+
+/** Лента капсул. Сама прокручивается к выбранной: «Техкарты» стояли за краем,
+ *  и открытая очередь на ленте не была видна вовсе. */
+export function Chips({ value, children }) {
+  const box = useRef(null)
+  const was = useRef('')
+  // Без списка зависимостей: счётчики приходят позже и раздвигают ленту. Но
+  // двигаем, только если сменился выбор или ширина, — не спорим с пальцем.
+  useEffect(() => {
+    const b = box.current, on = b?.querySelector('.on')
+    const now = value + ':' + b?.scrollWidth
+    if (was.current === now) return
+    was.current = now
+    if (on) b.scrollLeft += on.getBoundingClientRect().left - b.getBoundingClientRect().left - (b.clientWidth - on.offsetWidth) / 2
+  })
+  return <div className="chips" ref={box}>{children}</div>
+}
+
+/**
+ * Состояние загрузки — одно на все экраны. Ошибка — карточкой с «Повторить»
+ * НАД уже загруженным: список, который человек читает, из-за одного сбоя сети
+ * не прячем. has — данные уже есть.
+ */
+export function LoadState({ error, loading, has, onRetry }) {
+  if (error) {
+    return (
+      <div className="list loaderr" role="alert"><div className="lr">
+        <span className="tile red">{Icon.alert}</span>
+        <div className="body"><div className="t wrap">Не удалось загрузить</div><div className="m wrap">{error}</div></div>
+        <button className="pill" disabled={loading} onClick={onRetry}>{loading ? 'Гружу…' : 'Повторить'}</button>
+      </div></div>
+    )
+  }
+  return has ? null : <div className="empty">Загрузка…</div>
+}
+
+/** Листалка страниц. Без неё всё глубже одной страницы недостижимо. */
+export function Pager({ page, setPage, total, per }) {
+  if (!(total > per)) return null
+  const pages = Math.max(1, Math.ceil(total / per))
+  return (
+    <div className="pager">
+      <button className="ib md gray" disabled={page <= 0} onClick={() => setPage(p => p - 1)} aria-label="Назад">{Icon.back}</button>
+      <span><b>{page + 1}</b> из {pages}</span>
+      <button className="ib md gray" disabled={page >= pages - 1} onClick={() => setPage(p => p + 1)} aria-label="Вперёд">{Icon.chevRight}</button>
+    </div>
+  )
+}
+
+/**
+ * Строка схлопывается перед тем, как уйти из списка: иначе следующая мгновенно
+ * прыгала под палец на место одобренной. Просили «меньше движения» — без неё.
+ */
+export function collapse(el) {
+  if (!el?.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) return Promise.resolve()
+  el.style.overflow = 'hidden'
+  return el.animate([
+    { height: el.offsetHeight + 'px', minHeight: 0, opacity: 1 },
+    { height: 0, minHeight: 0, opacity: 0, paddingTop: 0, paddingBottom: 0 },
+  ], { duration: 170, easing: 'ease-out', fill: 'forwards' }).finished.catch(() => {})
 }
 
 export function Switch({ on, onChange, disabled, label }) {
@@ -308,6 +386,7 @@ const S = (props) => (
 )
 export const Icon = {
   check: <S><path d="M20 6 9 17l-5-5" /></S>,
+  copy: <S><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15V5a2 2 0 0 1 2-2h10" /></S>,
   x: <S><path d="M18 6 6 18M6 6l12 12" /></S>,
   more: <S><circle cx="5" cy="12" r="1.3" fill="currentColor" /><circle cx="12" cy="12" r="1.3" fill="currentColor" /><circle cx="19" cy="12" r="1.3" fill="currentColor" /></S>,
   phone: <S><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2Z" /></S>,
@@ -317,6 +396,7 @@ export const Icon = {
   search: <S><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></S>,
   filter: <S><path d="M4 6h16M7 12h10M10 18h4" /></S>,
   plus: <S><path d="M12 5v14M5 12h14" /></S>,
+  minus: <S><path d="M5 12h14" /></S>,
   info: <S><circle cx="12" cy="12" r="9" /><path d="M12 16v-4M12 8h.01" /></S>,
   clock: <S><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></S>,
   eyeOff: <S><path d="M3 3l18 18M10.6 5.1A9.8 9.8 0 0 1 12 5c6 0 10 7 10 7a17 17 0 0 1-3.2 3.9M6.1 6.1C3.6 7.8 2 12 2 12s4 7 10 7a9.6 9.6 0 0 0 4.2-1" /><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" /></S>,
@@ -335,7 +415,6 @@ export const Icon = {
   pin: <S><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z" /><circle cx="12" cy="10" r="3" /></S>,
   cloud: <S><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" /></S>,
   up: <S><path d="M7 17 17 7M8 7h9v9" /></S>,
-  down: <S><path d="M7 7l10 10M17 8v9H8" /></S>,
   similar: <S><path d="m12 3 9 4.5-9 4.5-9-4.5Z" /><path d="m3 12 9 4.5 9-4.5" /><path d="m3 16.5 9 4.5 9-4.5" /></S>,
   settings: <S><path d="M4 8h9M17 8h3M4 16h3M11 16h9" /><circle cx="15" cy="8" r="2.2" /><circle cx="9" cy="16" r="2.2" /></S>,
 }
@@ -391,7 +470,9 @@ export function Toasts() {
       // содержимого, ни того, что ошибка, вообще-то, одна.
       // Тосты с «Отменить» — исключение: каждый относится к своей карточке,
       // и схлопнув их, мы отняли бы возможность вернуть одну из двух.
-      setItems(v => (!onUndo && v.some(t => t.text === text)) ? v : [...v, { id, text, err, onUndo }])
+      // Больше двух не держим: при быстром разборе стопка тостов закрывала
+      // сам список. Уходит самый старый.
+      setItems(v => (!onUndo && v.some(t => t.text === text)) ? v : [...v, { id, text, err, onUndo }].slice(-2))
       setTimeout(() => setItems(v => v.filter(t => t.id !== id)), onUndo ? 9000 : 3400)
     }
   }, [])
@@ -399,7 +480,7 @@ export function Toasts() {
     <div className="toasts">
       {items.map(t => (
         <div key={t.id} className={'toast' + (t.err ? ' err' : '')}>
-          {t.text}
+          <span className="txt">{t.text}</span>
           {t.onUndo && (
             <button className="undo" onClick={() => {
               setItems(v => v.filter(x => x.id !== t.id))
@@ -485,7 +566,7 @@ export function PhotoView({ src, alt, onClose }) {
         {t.k > 1 && (
           <button className="btn sm ghost" onClick={() => setT({ k: 1, x: 0, y: 0 })}>Целиком</button>
         )}
-        <button className="btn sm" onClick={onClose} aria-label="Закрыть">✕</button>
+        <button className="btn sm" onClick={onClose} aria-label="Закрыть">{Icon.x}</button>
       </div>
       <div className="photoview-box" ref={box}
         onTouchStart={onTouchStart} onTouchMove={onTouchMove} onTouchEnd={() => { g.current = null }}

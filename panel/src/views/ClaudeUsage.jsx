@@ -10,7 +10,7 @@
 // сутки, его шлёт push-notify.
 import { useEffect, useState } from 'react'
 import { api, useApi } from '../api'
-import { toast, Icon } from '../ui'
+import { toast, Icon, LoadState } from '../ui'
 
 export const usd = (n) => (n == null || !Number.isFinite(Number(n)) ? '—' : '$' + Number(n).toFixed(2))
 const dm = (iso) => (iso ? iso.slice(8, 10) + '.' + iso.slice(5, 7) : '')
@@ -76,10 +76,11 @@ export default function ClaudeUsage() {
   const low = b?.low ? ' red' : ''
   return (
     <section className="sect">
-      <h2 className="sect-h">Claude API<span className="aside">{d?.through ? `по ${dm(d.through)}` : ''}</span></h2>
+      {/* Счетов у вендора два; здесь — запасной. По основному цифр у панели
+          нет, поэтому не показываем ноль, а даём ссылку в кабинет. */}
+      <h2 className="sect-h">Claude API · запасной счёт</h2>
+      <LoadState error={q.error} loading={q.loading} has={!!d} onRetry={q.reload} />
       <div className="list">
-        {q.error && !d && <div className="card" style={{ color: 'var(--red)' }}>{q.error}</div>}
-        {!d && !q.error && <div className="empty">Загрузка…</div>}
         {d?.error && <div className="card" style={{ color: 'var(--red)' }}>{d.error}</div>}
 
         {d?.ok && (
@@ -92,9 +93,9 @@ export default function ClaudeUsage() {
               {/* Правка — тапом по «На счёте», без пояснений: панелью пользуется
                   только вендор (решение владельца 16.12.2026) */}
               <button type="button" className="cell" onClick={() => setEdit(e => !e)} aria-expanded={editing}>
-                <div className="cell-l">На счёте<span aria-hidden style={{ display: 'inline-flex', marginLeft: 3, color: editing ? 'var(--accent)' : undefined }}>{Icon.pencil}</span></div>
+                <div className="cell-l">На счёте<span aria-hidden className="pen" style={{ display: 'inline-flex', marginLeft: 3 }}>{Icon.pencil}</span></div>
                 <div className={'cell-n' + low}>{b ? usd(b.remaining_usd) : '—'}</div>
-                <div className="cell-c">{d.budget ? `с ${dm(d.budget.topup_at)}` : '—'}</div>
+                <div className="cell-c">{d.budget ? `с ${dm(d.budget.topup_at)}${d.through ? ' по ' + dm(d.through) : ''}` : '—'}</div>
               </button>
               <div className="cell">
                 <div className="cell-l">Хватит до</div>
@@ -141,6 +142,8 @@ export default function ClaudeUsage() {
             <button className="pill pri" style={{ marginTop: 12 }} disabled={busy} onClick={save}>Сохранить</button>
           </div>
         )}
+        <a className="foot linkrow" href="https://platform.claude.com/usage" target="_blank" rel="noreferrer">
+          основной счёт<span className="chev">{Icon.up}</span></a>
       </div>
     </section>
   )

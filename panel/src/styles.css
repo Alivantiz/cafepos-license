@@ -14,16 +14,17 @@
   --bg: #F2F2F7;
   --surface: #FFFFFF;
   --label: #15141A;
-  --label-2: #77767F;          /* вторичный текст */
+  --label-2: #66656E;          /* вторичный текст: 4,5:1 и на белом, и на сером фоне */
   --label-3: #B4B3BC;          /* шевроны, карандаш */
   --sep: rgba(60, 60, 67, .13);
   --pressed: rgba(60, 60, 67, .06);
   --accent: #5851EC;           /* индиго iMag */
   --accent-tint: rgba(88, 81, 236, .11);
   --on-accent: #FFFFFF;
-  --green: #22A35A;
-  --amber: #C47A08;
-  --red: #E5484D;
+  /* Состояния читают мелким текстом — темнее, чтобы держали те же 4,5:1 */
+  --green: #1A8348;
+  --amber: #9C6200;
+  --red: #D0353B;
   --shadow: 0 1px 2px rgba(16, 15, 32, .04), 0 2px 10px rgba(16, 15, 32, .035);
   --bar: rgba(249, 249, 251, .96);
   --r: 16px;
@@ -33,6 +34,12 @@
   --amber-tint: rgba(196, 122, 8, .12);
   --red-tint: rgba(229, 72, 77, .11);
   --sheet-shadow: 0 -10px 30px rgba(16, 15, 32, .12);
+  --badge: #6F6E78;                   /* несрочный счётчик */
+  /* Системная строка iPhone: панель во весь экран, часы лежат поверх неё */
+  --sat: env(safe-area-inset-top, 0px);
+  --sab: env(safe-area-inset-bottom, 0px);
+  /* Высота нижней панели вкладок — одна на панель и на то, что стоит над ней */
+  --tabs: calc(49px + max(5px, var(--sab) - 10px));
 }
 :root[data-theme='dark'] {
   --bg: #000000;
@@ -55,9 +62,20 @@
   --amber-tint: rgba(230, 162, 60, .18);
   --red-tint: rgba(242, 85, 90, .18);
   --sheet-shadow: 0 -10px 30px rgba(0, 0, 0, .5);
+  --badge: #5C5B63;
 }
-/* Синонимы прежних имён */
-:root, :root[data-theme='dark'] {
+/* Лист в тёмной теме светлее экрана под ним: чёрный на чёрном сливался, и
+   было не видно, где кончается лист и начинается страница. */
+:root[data-theme='dark'] .modal {
+  --bg: #1C1C1E;
+  --surface: #2C2C2E;
+  --fill: #3A3A3C;
+  --solid-fill: #3A3A3C;
+  --label-2: #A9A8B0;
+  --label-3: #77767F;
+}
+/* Синонимы прежних имён. .modal — чтобы пересчитались от цветов листа */
+:root, :root[data-theme='dark'], .modal {
   --panel: var(--surface);
   --panel2: var(--solid-fill);
   --line: var(--sep);
@@ -93,7 +111,8 @@ body {
 }
 a { color: var(--accent); }
 button { font: inherit; letter-spacing: inherit; }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* Рамка внутрь: наружную обрезали края карточек и листа */
+:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 svg { flex: none; }
 
 /* ── Каркас ───────────────────────────────────────────────────────── */
@@ -101,9 +120,25 @@ svg { flex: none; }
 /* Колонка справа от меню: (шапка режима выбора), прокручиваемое содержимое,
    панель разделов. Шапка и панель — обычные элементы каркаса, не sticky и не
    fixed: прокрутка живёт ТОЛЬКО в .main, и проехать над ними нечем. */
-.col { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.col { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; }
+/* Узкая шапка. Без «‹» она ложится поверх прокрутки и появляется, когда
+   крупный заголовок ушёл; с «‹» стоит всегда — путь назад всегда под рукой. */
+.navbar {
+  position: absolute; inset: 0 0 auto; z-index: 20; height: calc(44px + var(--sat)); padding: var(--sat) 16px 0;
+  display: grid; grid-template-columns: minmax(80px, 1fr) minmax(0, auto) minmax(80px, 1fr); align-items: center; gap: 8px;
+  background: var(--bg); opacity: 0; pointer-events: none; transition: opacity .15s;
+}
+.navbar::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 1px; background: var(--sep); transform: scaleY(.5); transform-origin: bottom; opacity: 0; }
+.navbar .topback { justify-self: start; margin-left: -6px; }
+.navtitle { font-size: 17px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: 0; transition: opacity .15s; }
+.stuck .navbar, .navbar.has-back { opacity: 1; }
+/* Поверх --bg: сама полоса чуть прозрачная, и текст под ней просвечивал */
+.stuck .navbar { background: linear-gradient(var(--bar), var(--bar)) var(--bg); }
+.stuck .navbar::after, .stuck .navtitle { opacity: 1; }
+.navbar.has-back { position: relative; flex: none; pointer-events: auto; }
+.col:has(#topslot:not(:empty)) .navbar { display: none; }
 .side {
-  width: 220px; flex: 0 0 220px; background: var(--surface); box-shadow: 1px 0 0 var(--sep);
+  width: 220px; flex: 0 0 220px; background: var(--surface); border-right: 1px solid var(--sep);
   padding: 18px 12px; display: flex; flex-direction: column; gap: 2px;
   /* Меню стоит на месте, а прокручивается только содержимое: на длинном списке
      клиентов, чтобы перейти на другую вкладку, не надо мотать наверх. */
@@ -126,8 +161,16 @@ svg { flex: none; }
    отскок в конце списка не тянул за собой всё остальное. */
 .main {
   flex: 1; min-width: 0; overflow-y: auto; overscroll-behavior: contain;
-  padding: 8px 28px 48px;
+  padding: 8px 28px 48px; margin-top: var(--sat);
+  background: var(--bg);      /* карточка въезжает поверх списка */
 }
+/* Копия уходящего экрана (App, go): под въезжающей карточкой или над списком */
+.main.leaving { position: fixed; margin: 0; z-index: 1; }
+.main.leaving.under { z-index: -1; }
+.main.leaving.over { animation: out-right .28s cubic-bezier(.32, .72, 0, 1) forwards; }
+@keyframes out-right { to { transform: translateX(100%); } }
+/* Место под часами уже заняла шапка */
+.navbar.has-back ~ .main, .col:has(#topslot:not(:empty)) .main { margin-top: 0; }
 /* Шапка над прокруткой: только когда вкладка поставила в неё режим выбора
    или вход в категорию (#topslot). Обычный заголовок экрана — крупный, в
    самом содержимом, как в приложениях iPhone. */
@@ -136,42 +179,46 @@ svg { flex: none; }
   background: var(--bar); padding: 8px 28px; min-height: 52px; position: relative;
   /* viewport-fit=cover пускает страницу под вырез и системную строку —
      в приложении с домашнего экрана шапка иначе оказывается под часами. */
-  padding-top: calc(8px + env(safe-area-inset-top));
+  padding-top: calc(4px + var(--sat)); padding-bottom: 4px;
 }
 .topbar::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 1px; background: var(--sep); transform: scaleY(.5); transform-origin: bottom; }
 .topbar:not(:has(#topslot:not(:empty))) { display: none; }
 #topslot:empty { display: none; }
 #topslot { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; }
+/* «‹ Проверка · Напитки» — имя по центру, как в узкой шапке */
+#topslot:has(> .topback) { display: grid; grid-template-columns: minmax(80px, 1fr) minmax(0, auto) minmax(80px, 1fr); }
+#topslot > .topback { justify-self: start; margin-left: -6px; }
 /* Шапка режима выбора стоит — крупный заголовок экрана прячем. */
 .col:has(#topslot:not(:empty)) .pagehead { display: none; }
 
 /* Крупный заголовок экрана и кнопки справа от него */
-.pagehead { padding-top: env(safe-area-inset-top); }
-.col:has(#topslot:not(:empty)) .main { padding-top: 8px; }
 .title-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; padding-top: 14px; min-height: 51px; }
+.navbar.has-back ~ .main .title-row { padding-top: 0; min-height: 0; }
 .title-row .acts { display: flex; gap: 10px; align-items: center; margin-bottom: 2px; }
 .title-row .acts:empty { display: none; }
-.title-row .sel { color: var(--accent); font-size: 17px; font-weight: 500; background: none; border: 0; padding: 4px 0; cursor: pointer; margin-bottom: 4px; }
+.title-row .sel { color: var(--accent); font-size: 17px; font-weight: 500; background: none; border: 0; padding: 4px 0; cursor: pointer; margin-bottom: 2px; }
 h1, .ptitle { font: 700 34px/1.1 var(--font-display); letter-spacing: -.02em; margin: 0; min-width: 0; overflow-wrap: anywhere; }
-.pagehead + * { margin-top: 18px; }
-.pagehead .chips { margin-top: 12px; }
+/* Ритм один на все экраны: 20 после заголовка, 16 между рядами управления
+   и до списка, 28 между разделами. */
+.pagehead + * { margin-top: 20px; }
+.pagehead .chips { margin-top: 11px; }
 .sub { font-size: 15px; color: var(--label-2); margin-top: 6px; font-variant-numeric: tabular-nums; }
 .sub .sep { margin: 0 6px; color: var(--label-3); }
 
-/* Назад — над заголовком экрана, синим, как в приложениях iPhone */
-.navback { height: 44px; display: flex; align-items: center; justify-content: space-between; margin: 0 -6px; }
 .topback {
   display: inline-flex; align-items: center; gap: 1px; color: var(--accent); font: inherit; font-size: 17px;
   background: none; border: 0; padding: 4px 0; cursor: pointer; white-space: nowrap;
 }
 .topback svg { width: 24px; height: 24px; margin-right: -1px; stroke-width: 2.4; }
-.toptitle { font-size: 17px; font-weight: 600; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.toptitle { font-size: 17px; font-weight: 600; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .selbar { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; }
 .selbar b { font-size: 17px; font-weight: 600; }
 
 /* ── Разделы экрана ───────────────────────────────────────────────── */
 .sect { margin-top: 28px; }
-.sect:first-child, .pagehead + .sect { margin-top: 22px; }
+.sect:first-child { margin-top: 0; }
+.pagehead + .sect { margin-top: 20px; }
+.pagehead:has(.chips) + * { margin-top: 15px; }
 .sect.tight { margin-top: 16px; }
 .sect-h, .h-sec {
   display: flex; align-items: baseline; gap: 8px; margin: 0 0 10px;
@@ -218,7 +265,7 @@ button.lr:active, .lr-tap:active { background: var(--pressed); }
 .lr .line { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .lr .body { flex: 1; min-width: 0; }
 .lr .t { font-size: 17px; font-weight: 600; letter-spacing: -.012em; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.lr .t.wrap { white-space: normal; overflow-wrap: anywhere; }
+.lr .t.wrap { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; text-wrap: pretty; }
 .lr .t.reg { font-weight: 400; }
 .lr .m { font-size: 15px; color: var(--label-2); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lr .m.wrap { white-space: normal; }
@@ -232,7 +279,9 @@ button.lr:active, .lr-tap:active { background: var(--pressed); }
 .lr .acts { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; align-items: center; }
 .lr.stack { flex-wrap: wrap; row-gap: 10px; padding-top: 12px; padding-bottom: 14px; }
 .lr.stack > .acts { flex-basis: 100%; margin-top: 0; padding-left: 42px; flex-wrap: nowrap; }
+.lr.stack > .acts .pill { padding: 0 12px; }
 .acts .push { margin-left: auto; }
+.lr.stack > .more { flex-basis: 100%; display: flex; flex-direction: column; gap: 10px; padding-left: 42px; }
 .lr.nested { padding-left: 58px; min-height: 52px; }
 .lr.nested .t { font-weight: 500; }
 .lr.sel { background: var(--accent-tint); }
@@ -241,7 +290,7 @@ button.lr:active, .lr-tap:active { background: var(--pressed); }
 /* Под плёнкой то, что ты УЖЕ открывал: разобранное гаснет, нетронутое
    остаётся в полную силу. */
 .lr.seen .t { color: var(--label-2); font-weight: 500; }
-.lr-tap { flex: 1; min-width: 0; background: none; border: 0; padding: 0; color: inherit; font: inherit; text-align: left; }
+.lr-tap { flex: 1; min-width: 0; min-height: var(--tap); background: none; border: 0; padding: 0; color: inherit; font: inherit; text-align: left; }
 /* Строка в две линии «слева — справа»: имя делит ширину только с суммой,
    подпись — только с трендом */
 .ln { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
@@ -252,11 +301,13 @@ button.lr:active, .lr-tap:active { background: var(--pressed); }
 .lr > .chev svg { width: 18px; height: 18px; }
 /* Строка «название — значение ›» */
 .kvl .lr .t { font-weight: 400; flex: none; }
-.kvl .lr .chev { margin-left: -4px; }
+.kvl .lr .chev { margin-left: auto; }
 .kvl details > summary { list-style: none; cursor: pointer; }
 .kvl details > summary::-webkit-details-marker { display: none; }
-.kvl details[open] > summary .chev { transform: rotate(90deg); }
+.kvl details[open] > summary .chev { transform: rotate(180deg); }
 .kvl details > summary .chev { transition: transform .15s; }
+/* Раскрыли — внутри то же самое полностью, в заголовке не повторяем */
+.kvl details[open] > summary :is(.val, .m) { display: none; }
 .kvl .fold-body { padding: 4px 16px 16px 58px; display: flex; flex-direction: column; gap: 12px; font-size: 15px; }
 .kvl .fold-body .fold-body-wide { margin-left: -42px; }
 
@@ -268,7 +319,7 @@ button.lr:active, .lr-tap:active { background: var(--pressed); }
 .tile.red { background: var(--red); }
 .tile.amber { background: var(--amber); }
 .tile.gray { background: var(--fill); color: var(--label-2); }
-.tile.mono { background: var(--accent-tint); color: var(--accent); font: 650 15px/1 var(--font); letter-spacing: -.01em; }
+.tile.mono { background: var(--fill); color: var(--label-2); font: 650 15px/1 var(--font); letter-spacing: -.01em; }
 
 /* Цвет состояния — только там, где нужно действие */
 .t-green { color: var(--green) !important; }
@@ -281,10 +332,9 @@ button.lr:active, .lr-tap:active { background: var(--pressed); }
 .mark.red, .mark.bad { background: var(--red-tint); color: var(--red); }
 .mark.green, .mark.ok { background: var(--green-tint); color: var(--green); }
 .mark.gray, .mark.mut { background: var(--fill); color: var(--label-2); }
-.marks { display: flex; gap: 5px; margin-top: 6px; flex-wrap: wrap; }
 /* Строка товара: штрихкод мелко и метки в одну линию */
 .code { display: flex; align-items: center; gap: 6px; margin-top: 4px; font-size: 13px; color: var(--label-2);
-  font-variant-numeric: tabular-nums; letter-spacing: .01em; white-space: nowrap; min-width: 0; overflow: hidden; }
+  font-variant-numeric: tabular-nums; letter-spacing: .01em; white-space: nowrap; min-width: 0; flex-wrap: wrap; }
 
 /* ── Ячейки с крупными цифрами ────────────────────────────────────── */
 .cells { display: grid; grid-template-columns: 1fr 1fr; position: relative; }
@@ -300,8 +350,16 @@ button.cell { cursor: pointer; }
 button.cell:active { background: var(--pressed); }
 .cell-l { display: flex; align-items: center; gap: 3px; font-size: 15px; color: var(--label-2); white-space: nowrap; }
 .cell-l svg { color: var(--label-3); width: 14px; height: 14px; stroke-width: 2.6; }
+.pen, .cell-l .pen svg { color: var(--label-2); }
 .cell-n { font: 700 28px/1.15 var(--font-display); letter-spacing: -.02em; margin-top: 4px; white-space: nowrap;
   font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; }
+/* Карточка клиента: срок — главное число, цена и слова — на ступень тише */
+.nums .cell-n { font-size: 34px; line-height: 40px; }
+.nums .cell-n.word { font-size: 24px; }
+/* Деньги — главное на «Сводке», счётчики рядом с ними тише */
+.cells.cash .cell-n { font-size: 30px; }
+.cells.cash .cell-c { white-space: normal; }
+.cells.four .cell-n { font-size: 22px; font-weight: 600; }
 .cell-n .cur { color: var(--label-2); font-weight: 600; margin-left: .12em; }
 .cell-n.amber { color: var(--amber); }
 .cell-n.red { color: var(--red); }
@@ -309,16 +367,17 @@ button.cell:active { background: var(--pressed); }
 .cell-c { font-size: 13px; color: var(--label-2); margin-top: 3px; min-height: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .cell-c b { color: var(--label); font-weight: 600; }
 .cell-c .sep, .foot .sep { margin: 0 5px; color: var(--label-3); }
-/* Крупная цифра на всю ширину и процент рядом */
-.hero-n { display: flex; align-items: center; gap: 10px; margin-top: 4px; min-width: 0; }
-.hero-n .cell-n { margin-top: 0; }
-.pct { display: inline-flex; align-items: center; gap: 2px; height: 26px; padding: 0 9px 0 7px; border-radius: 13px; flex: none;
-  background: var(--fill); font: 600 15px/26px var(--font); font-variant-numeric: tabular-nums; color: var(--label); }
-.pct svg { color: var(--label-2); width: 14px; height: 14px; stroke-width: 2.6; }
 .foot { position: relative; padding: 12px 16px 13px; font-size: 15px; color: var(--label-2); font-variant-numeric: tabular-nums; }
 .foot::before { content: ''; position: absolute; top: 0; left: 16px; right: 16px; height: 1px;
   background: var(--sep); transform: scaleY(.5); transform-origin: top; }
 .foot b { color: var(--label); font-weight: 600; }
+.foot.small { font-size: 13px; }
+.foot.small .sep { margin: 0 1px 0 4px; }
+.foot.small > span:not(.sep) { white-space: nowrap; }
+/* Срок справа от имени */
+.due { font-size: 15px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+a.linkrow { display: flex; align-items: center; justify-content: space-between; min-height: 44px; padding: 0 16px; text-decoration: none; }
+a.linkrow svg { width: 16px; height: 16px; }
 
 /* ── Кнопки ───────────────────────────────────────────────────────── */
 /* Капсулы. .pri — главная (заливка акцентом), .tint — вторая по важности,
@@ -339,9 +398,11 @@ button.cell:active { background: var(--pressed); }
 .pill.big, .btn.big { height: 44px; border-radius: 22px; font-size: 17px; padding: 0 20px; }
 .btn.sm { height: 30px; padding: 0 12px; border-radius: 15px; font-size: 14px; }
 /* Кнопка-значок: круглая, чтобы вставать в строку с кодом и не разрывать её. */
-.btn.icon { padding: 0; width: 30px; height: 30px; color: var(--label-2); background: transparent; }
+.btn.icon { padding: 0; width: 30px; height: 30px; vertical-align: middle; color: var(--label-2); background: transparent; }
 .btn.icon:hover { color: var(--label); }
 .btn:disabled, .pill:disabled { opacity: .45; cursor: default; }
+/* Бледно-синяя выглядела как «нажата», а не «пока нельзя» */
+.bigbtn:disabled, .pill.pri:disabled, .btn.pri:disabled { opacity: 1; background: var(--fill); color: var(--label-2); cursor: default; }
 /* Выбранный пресет (срок, дата): не .pri — основная кнопка в окне одна */
 .btn.on { background: var(--accent-tint); color: var(--accent); }
 .linkbtn { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; cursor: pointer; text-align: left; }
@@ -371,7 +432,6 @@ button.cell:active { background: var(--pressed); }
 }
 .bigbtn small { font-weight: 500; opacity: .85; font-size: 13px; }
 .bigbtn.sec { background: var(--fill); color: var(--label); }
-.bigbtn:disabled { opacity: .5; cursor: default; }
 .btnrow { display: flex; gap: 10px; }
 .btnrow > * { flex: 1; }
 .actions { display: flex; gap: 10px; align-items: center; }
@@ -386,7 +446,25 @@ input, select, textarea {
   background: var(--fill); border: 1px solid transparent; color: var(--label);
   padding: 0 12px; height: 44px; border-radius: 11px; width: 100%;
 }
-textarea { height: auto; padding: 10px 12px; line-height: 1.35; }
+/* Деньги: знак ₸ стоит в поле. .big — главное поле листа */
+/* «Оплата получена» в форме лицензии: вся строка высотой под палец */
+.paidrow { display: flex; align-items: center; justify-content: space-between; min-height: 44px; font-size: 17px; }
+.moneyin { position: relative; }
+.moneyin input { font-variant-numeric: tabular-nums; }
+.moneyin > span { position: absolute; left: 13px; top: 0; bottom: 0; display: flex; align-items: center; white-space: pre; color: var(--label-2); pointer-events: none; font-variant-numeric: tabular-nums; }
+.moneyin > span i { visibility: hidden; font-style: normal; margin-right: .2em; }
+.moneyin.big input { height: 64px; font: 700 34px/1 var(--font-display); letter-spacing: -.02em; border-radius: 14px; padding: 0 16px; }
+.moneyin.big > span { left: 17px; font: 700 34px/1 var(--font-display); letter-spacing: -.02em; }
+.moneyin.big input::placeholder { font-size: 20px; font-weight: 500; letter-spacing: 0; }
+/* Код лицензии: подпись, под ней код во всю ширину, справа значок */
+.copyrow { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 52px; padding: 8px 12px; border: 0; border-radius: 11px;
+  background: var(--fill); color: var(--label); font: inherit; text-align: left; cursor: pointer; }
+.copyrow > span { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 15px; }
+.copyrow small { display: block; font-size: 13px; color: var(--label-2); }
+.copyrow svg { width: 18px; height: 18px; color: var(--accent); }
+.bigcode .copyrow { background: none; padding: 12px 16px; }
+.bigcode .copyrow .mono { font-size: 20px; }
+textarea { height: auto; padding: 10px 12px; line-height: 1.35; resize: none; }
 input[type='checkbox'] { height: auto; accent-color: var(--accent); }
 input::placeholder, textarea::placeholder { color: var(--label-2); }
 /* Поле с подсказкой значений — своё, в цветах панели. Список стоит В ПОТОКЕ,
@@ -406,15 +484,14 @@ input::placeholder, textarea::placeholder { color: var(--label-2); }
 
 /* Поиск */
 .search { position: relative; flex: 1; min-width: 0; }
-.search input { padding-left: 34px; padding-right: 36px; height: 38px; }
-.search > svg { position: absolute; left: 10px; top: 10px; width: 18px; height: 18px; color: var(--label-2); pointer-events: none; stroke-width: 2.4; }
-.search .clear { position: absolute; right: 2px; top: 2px; width: 34px; height: 34px; border: 0; background: none; color: var(--label-2); cursor: pointer; display: flex; align-items: center; justify-content: center; }
+.search input { padding-left: 38px; padding-right: 44px; }
+.search > svg { position: absolute; left: 12px; top: 13px; width: 18px; height: 18px; color: var(--label-2); pointer-events: none; stroke-width: 2.4; }
+.search .clear { position: absolute; right: 0; top: 0; width: 44px; height: 44px; border: 0; background: none; color: var(--label-2); cursor: pointer; display: flex; align-items: center; justify-content: center; }
 .search .clear svg { width: 16px; height: 16px; }
 .tools { display: flex; gap: 8px; align-items: center; }
-.tools .ib { width: 38px; height: 38px; }
 
 /* Подписи полей в листах: текст над полем, а не плейсхолдер в нём. */
-.modal label:not(.row) { display: flex; flex-direction: column; gap: 6px; color: var(--label-2); font-size: 13px; }
+.modal label:not(.row):not(.it) { display: flex; flex-direction: column; gap: 6px; color: var(--label-2); font-size: 13px; }
 
 /* ── Мелочи ───────────────────────────────────────────────────────── */
 .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -442,6 +519,7 @@ a.tag { color: var(--accent); text-decoration: none; }
 .why.ok { color: var(--green); background: var(--green-tint); }
 .why.mut { color: var(--label-2); background: var(--fill); }
 .plate { font-size: 15px; padding: 10px 14px; border-radius: 12px; line-height: 1.35; }
+.plate > svg, .st > svg { width: 17px; height: 17px; margin-right: 6px; vertical-align: -3px; stroke-width: 2.4; }
 .plate.warn { color: var(--amber); background: var(--amber-tint); }
 .plate.bad { color: var(--red); background: var(--red-tint); }
 .plate.ok { color: var(--green); background: var(--green-tint); }
@@ -462,19 +540,19 @@ a.tag { color: var(--accent); text-decoration: none; }
 .cb svg { width: 15px; height: 15px; stroke-width: 3; }
 .mark-done { width: 24px; height: 24px; border-radius: 50%; background: var(--green-tint); color: var(--green); display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; }
 .mark-done svg { width: 15px; height: 15px; }
-.kv { display: grid; grid-template-columns: auto 1fr; gap: 10px 14px; font-size: 15px; margin: 0; }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 10px 8px; font-size: 15px; margin: 0; }
 .kv dt { color: var(--label-2); }
 .kv dd { margin: 0; text-align: right; min-width: 0; overflow-wrap: anywhere; }
 .stepper { display: flex; align-items: center; border-radius: 11px; overflow: hidden; height: 44px; background: var(--fill); }
-.stepper button { width: 44px; height: 100%; border: 0; background: none; color: var(--accent); font-size: 22px; cursor: pointer; }
-.stepper b { min-width: 30px; text-align: center; font-variant-numeric: tabular-nums; color: var(--label); }
+.stepper button { width: 44px; height: 100%; border: 0; padding: 0; background: none; color: var(--accent); cursor: pointer; display: grid; place-items: center; }
+.stepper b { min-width: 30px; font-size: 17px; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; color: var(--label); }
 /* Миниатюра фото накладной: нажал — во весь экран. */
-.thumb { width: 64px; height: 86px; border-radius: 10px; flex: 0 0 auto; overflow: hidden; padding: 0; border: 0; background: var(--fill); cursor: zoom-in; }
+.thumb { width: 64px; height: 86px; border-radius: 10px; flex: 0 0 auto; overflow: hidden; padding: 0; border: 0; background: var(--fill); box-shadow: 0 0 0 1px var(--sep); cursor: zoom-in; }
 .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .photo-open { cursor: zoom-in; display: block; padding: 0; border: 0; background: none; }
 
 /* Фильтры-капсулы: лента на всю ширину экрана, прокручивается вбок */
-.chips { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; margin: 0 -16px; padding: 2px 16px 4px; }
+.chips { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; margin: 0 -16px; padding: 5px 16px; }
 .chips::-webkit-scrollbar { display: none; }
 .chip {
   flex: none; display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 14px;
@@ -487,12 +565,13 @@ a.tag { color: var(--accent); text-decoration: none; }
 .chip.on .n { color: rgba(255, 255, 255, .78); }
 .chip svg { color: var(--label-3); margin-right: -4px; width: 14px; height: 14px; stroke-width: 2.6; }
 .chip.on svg { color: rgba(255, 255, 255, .78); }
-/* Город — системный выбор внутри капсулы */
-.chip select { background: transparent; border: 0; padding: 0; color: inherit; width: auto; height: auto; font: inherit; appearance: none; -webkit-appearance: none; cursor: pointer; }
-.chips + .list, .tools + .list, .chips + .tools, .tools + .chips { margin-top: 14px; }
+.tools + *, .segc + *, .chips + *, .loaderr + * { margin-top: 16px; }
+/* У ленты свои 5px полей под палец — вычитаем, чтобы на глаз было те же 16 */
+.tools + .chips, .chips + * { margin-top: 11px; }
+.modal .segc + * { margin-top: 0; }
 /* На компьютере ленте некуда уезжать: капсулы переносятся на вторую строку,
-   а не обрезаются краем колонки (у списка рядом с карточкой это «Город»). */
-@media (min-width: 861px) { .chips { flex-wrap: wrap; overflow-x: visible; margin: 0; padding: 2px 0 4px; } }
+   а не обрезаются краем колонки. */
+@media (min-width: 861px) { .chips { flex-wrap: wrap; overflow-x: visible; margin: 0; padding: 5px 0; } }
 /* Строка над списком: «1 284 новых … Выбрать» */
 .lh { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin: 16px 0 8px;
   font-size: 15px; color: var(--label-2); font-variant-numeric: tabular-nums; }
@@ -520,11 +599,12 @@ tr.on td { background: var(--panel2); }
 tr.seen td { opacity: .45; }
 table.dense td { padding: 8px 10px; }
 table.dense th { padding: 0 10px 8px; }
+/* Редкие действия — у строки под мышкой или под курсором клавиш */
+@media (hover: hover) { table.dense tr:not(:hover):not(.cur) .rare:not(:focus-visible) { opacity: 0; } }
 table.dense .acts { display: flex; gap: 6px; justify-content: flex-end; }
-.spark { width: 84px; height: 22px; display: block; }
 
 /* Таблица-список (Клиенты на компьютере) — та же система, что строки на
-   телефоне: имя 17, подпись 15 серым, цифры 17; цвет — только у того, что
+   телефоне: имя 17, подпись 15 серым; цвет — только у того, что
    горит. Колонка имени забирает всю свободную ширину и обрезается
    многоточием, остальные — по содержимому: колонки ровные на любой ширине. */
 .tcard { padding: 4px 0 0; overflow: hidden; }
@@ -538,21 +618,14 @@ table.rows td.namecol { width: 100%; max-width: 0; min-width: 240px; }
 /* Липкая первая колонка тут не нужна (вбок таблица не едет), а линию
    над подсвеченной строкой она рисовала другим тоном. */
 table.rows th:first-child, table.rows td:first-child { position: static; }
-/* Узкий компьютер: средний чек и число касс — в карточке, имя важнее */
-@media (max-width: 1399px) { table.rows .opt { display: none; } }
-@media (max-width: 1179px) { table.rows .opt2 { display: none; } }
 table.rows .t { font-size: 17px; font-weight: 600; letter-spacing: -.012em; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; }
 table.rows .m { font-size: 15px; color: var(--label-2); line-height: 1.3; overflow: hidden; text-overflow: ellipsis; }
-table.rows .t + .m, table.rows .v + .m { margin-top: 2px; }
-table.rows .v { font-size: 17px; font-weight: 600; letter-spacing: -.012em; }
+table.rows .t + .m { margin-top: 2px; }
 table.rows tr.nested td.namecol { padding-left: 34px; }
 table.rows tr.nested .t { font-weight: 500; }
-table.rows .trend { display: inline-flex; align-items: center; gap: 2px; color: var(--label-2); }
-table.rows .trend svg { width: 13px; height: 13px; stroke-width: 2.6; }
-table.rows .dyn { display: flex; align-items: center; justify-content: flex-end; gap: 10px; }
-table.rows .chev.fold { vertical-align: -3px; }
-table.rows .chev.fold svg { width: 15px; height: 15px; stroke-width: 2.6; }
-table.rows .chev.fold.open svg { transform: rotate(180deg); }
+.chev.fold { vertical-align: -3px; }
+.chev.fold svg { width: 15px; height: 15px; stroke-width: 2.6; }
+.chev.fold.open svg { transform: rotate(180deg); }
 table.rows tbody tr:hover td { background: linear-gradient(var(--pressed), var(--pressed)) var(--surface); }
 /* Открытая справа карточка — её строка подсвечена акцентом и полосой слева */
 table.rows tr.on td, table.rows tr.on:hover td { background: linear-gradient(var(--accent-tint), var(--accent-tint)) var(--surface); }
@@ -564,6 +637,8 @@ table.rows tr.on td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
   background: var(--label); color: var(--surface); padding: 12px 16px; border-radius: 14px;
   box-shadow: var(--sheet-shadow); max-width: 360px; font-size: 15px; display: flex; align-items: center;
 }
+.toast .txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.toast.err .txt { white-space: normal; }
 .toast.err { background: var(--red); color: #fff; }
 .toast .undo {
   margin-left: auto; padding: 0 0 0 16px; cursor: pointer;
@@ -572,13 +647,14 @@ table.rows tr.on td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 
 /* ── Окно ─────────────────────────────────────────────────────────── */
 .backdrop {
-  position: fixed; inset: 0; background: rgba(0, 0, 0, .4); z-index: 50;
+  position: fixed; inset: 0; z-index: 50;
   display: flex; align-items: center; justify-content: center;
   /* В полноэкранном режиме окно иначе залезает под вырез и полоску «домой». */
-  padding: calc(16px + env(safe-area-inset-top)) 16px calc(16px + env(safe-area-inset-bottom));
+  padding: calc(16px + var(--sat)) 16px calc(16px + env(safe-area-inset-bottom));
 }
+.backdrop::before { content: ''; position: absolute; inset: 0; background: rgba(0, 0, 0, .4); }
 .modal {
-  background: var(--bg); border-radius: 18px; box-shadow: var(--sheet-shadow);
+  position: relative; background: var(--bg); border-radius: 18px; box-shadow: var(--sheet-shadow);
   width: 100%; max-width: 440px; padding: 18px 16px;
   display: flex; flex-direction: column; gap: 12px; max-height: 100%; overflow: hidden;
 }
@@ -588,7 +664,8 @@ table.rows tr.on td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
   flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
   display: flex; flex-direction: column; gap: 12px;
 }
-.modal h3 { margin: 0; font: 700 20px/1.2 var(--font-display); letter-spacing: -.015em; }
+.modal h3 { margin: 0; font: 700 20px/1.2 var(--font-display); letter-spacing: -.015em; overflow-wrap: anywhere; }
+.modal h3 small { display: block; margin-top: 3px; font: 400 15px/1.3 var(--font); letter-spacing: -.01em; color: var(--label-2); }
 .modal .xbtn { width: 30px; height: 30px; border-radius: 15px; background: var(--fill); color: var(--label-2); border: 0; cursor: pointer; display: grid; place-items: center; margin-left: 8px; flex: none; padding: 0; }
 .modal .xbtn svg { width: 15px; height: 15px; stroke-width: 2.6; }
 /* Внутри листа карточки — белые на сером, как на экранах */
@@ -605,11 +682,15 @@ table.rows tr.on td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 .menu .it:has(> svg) + .it::before, .menu .it:has(> svg)::before { left: 48px; }
 .menu .it:active { background: var(--pressed); }
 .menu .it .muted2 { margin-left: auto; text-align: right; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 17px; }
+.menu .it .muted2:has(> svg) { display: inline-flex; }
+.menu .it input { width: auto; min-width: 0; margin-left: auto; padding: 0; height: 28px; border: 0; background: none; text-align: right; color: var(--label-2); }
+.menu div.it, .menu label.it { cursor: default; }
 .menu .it.bad { color: var(--red); }
 .menu .it svg { width: 20px; height: 20px; color: var(--accent); flex: 0 0 auto; }
 .menu .it.bad svg { color: var(--red); }
 .menu .it:disabled { opacity: .45; cursor: default; }
 .menu .it.accent { color: var(--accent); }
+.menu .it .tickslot { width: 20px; flex: none; display: inline-flex; }
 .menu .it .chev svg { width: 18px; height: 18px; color: var(--label-3); }
 
 .switch {
@@ -621,14 +702,14 @@ table.rows tr.on td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 .switch.on::after { left: 22px; }
 
 /* Сегменты: срок, тема. Выбранный — белой плашкой, как в iOS. */
-.segc { display: flex; padding: 2px; background: var(--fill); border-radius: 10px; gap: 2px; }
+.segc { display: flex; padding: 2px; background: var(--fill); border-radius: 11px; gap: 2px; }
+.segc .n { margin-left: 5px; opacity: .8; font-weight: 500; font-variant-numeric: tabular-nums; }
 .segc button {
-  flex: 1; min-height: 34px; border-radius: 8px; display: flex; align-items: center; justify-content: center;
+  flex: 1; min-height: 40px; border-radius: 9px; display: flex; align-items: center; justify-content: center;
   color: var(--label); font: 500 15px/1 var(--font); white-space: nowrap; border: 0; background: none; cursor: pointer; padding: 0 6px;
 }
 .segc button.on { background: var(--surface); font-weight: 600; box-shadow: 0 1px 3px rgba(0,0,0,.12); }
 :root[data-theme='dark'] .segc button.on { background: #636366; }
-.segc button.forever { color: var(--amber); }
 
 /* Раскрывающиеся разделы (там, где они остались вне карточки клиента) */
 details.fold { border-top: 1px solid var(--sep); }
@@ -649,9 +730,9 @@ details.fold > .fold-body { padding: 0 16px 16px; display: flex; flex-direction:
 /* «+ Лицензия», «Остальные — всё верно»: нижняя панель действий над панелью
    разделов. fixed, а не sticky: липкость внутри прокрутки iOS держит плохо. */
 .actbar {
-  position: fixed; left: 0; right: 0; bottom: 55px; z-index: 30; background: var(--bar);
+  position: fixed; left: 0; right: 0; bottom: var(--tabs); z-index: 30;
+  background: linear-gradient(var(--bar), var(--bar)) var(--bg);
   padding: 10px 16px; display: flex; gap: 8px; align-items: center;
-  -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px);
 }
 .actbar::before { content: ''; position: absolute; top: 0; left: 0; right: 0; height: 1px; background: var(--sep); transform: scaleY(.5); transform-origin: top; }
 .actbar.stack { flex-direction: column; align-items: stretch; }
@@ -670,43 +751,43 @@ details.fold > .fold-body { padding: 0 16px 16px; display: flex; flex-direction:
   /* Навигация переехала вниз — выездного меню больше нет. */
   .side { display: none; }
   .main { padding: 0 16px 32px; }
-  .topbar { padding: 8px 16px; padding-top: calc(8px + env(safe-area-inset-top)); }
+  .topbar { padding-left: 16px; padding-right: 16px; }
   .chips { margin: 0 -16px; }
   /* Тост — над панелью вкладок и во всю ширину. В углу он ложился поверх
      вкладок, и «Отменить» в нём оказывалось под пальцем. */
-  .toasts { left: 12px; right: 12px; bottom: calc(64px + env(safe-area-inset-bottom)); }
+  .toasts { left: 12px; right: 12px; bottom: calc(var(--tabs) + 10px); }
   .toast { max-width: none; }
   /* Открыт лист снизу — тост уходит наверх, иначе он ложится на кнопки листа. */
-  body:has(.backdrop) .toasts { top: calc(12px + env(safe-area-inset-top)); bottom: auto; }
+  body:has(.backdrop:not(.ghost)) .toasts { top: calc(12px + var(--sat)); bottom: auto; }
   /* Намёк, что таблица прокручивается вбок */
   .tablewrap { position: relative; }
 
   .tabbar {
     display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; flex: 0 0 auto; position: relative;
-    background: var(--bar); padding: 7px 8px max(6px, calc(env(safe-area-inset-bottom) - 10px));
-    -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px);
+    background: linear-gradient(var(--bar), var(--bar)) var(--bg); padding: 5px 8px 0; height: var(--tabs); align-items: start;
   }
   .tabbar::before { content: ''; position: absolute; top: 0; left: 0; right: 0; height: 1px; background: var(--sep); transform: scaleY(.5); transform-origin: top; }
   .tab {
     min-width: 0; border: 0; background: transparent; cursor: pointer;
-    color: var(--label-2); padding: 0 2px;
+    color: var(--label-2); padding: 2px 2px 0; min-height: var(--tap);
     display: flex; flex-direction: column; align-items: center; gap: 3px;
   }
   .tab.active { color: var(--accent); }
   .tab-ico { position: relative; display: flex; line-height: 0; }
-  /* Счётчик у правого верхнего угла иконки, а не поверх неё.
+  /* Счётчик рядом с иконкой, а не поверх неё.
      width/height: auto обязательны — общий .dot задаёт 6×6. */
   .tab-ico .dot {
-    position: absolute; left: 15px; top: -5px; width: auto; height: 18px; min-width: 18px; padding: 0 5px;
-    border-radius: 9px; background: var(--red); color: #fff; font: 600 12px/18px var(--font); font-style: normal;
-    text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums; box-shadow: 0 0 0 2px var(--bar);
+    position: absolute; left: 25px; top: -3px; width: auto; height: 18px; min-width: 18px; padding: 0 5px;
+    border-radius: 9px; background: var(--badge); color: #fff; font: 600 12px/18px var(--font); font-style: normal;
+    text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums;
   }
+  .tab-ico .dot.urgent { background: var(--red); }
   .tab-label { font: 500 11px/1.2 var(--font); letter-spacing: .01em; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   /* Окно = лист снизу. Окно посередине экрана ставило «Продлить» в среднюю
      треть, а открытая клавиатура уносила её вовсе. Лист прижат к низу:
      кнопки под большим пальцем, закрывается смахиванием за «ручку». */
-  .backdrop { align-items: flex-end; padding: calc(24px + env(safe-area-inset-top)) 0 0; }
+  .backdrop { align-items: flex-end; padding: calc(24px + var(--sat)) 0 0; }
   .modal {
     max-width: none; border-radius: 14px 14px 0 0;
     padding: 6px 16px calc(16px + env(safe-area-inset-bottom));
@@ -722,6 +803,45 @@ details.fold > .fold-body { padding: 0 16px 16px; display: flex; flex-direction:
 }
 .grab { display: none; }
 @media (max-width: 860px) { .grab { display: block; } }
+
+/* Карточки «Накладных», «Названий» и «Техкарт»: на компьютере не шире листа
+   бумаги — одна накладная на весь экран разносила название и цену по краям. */
+.grid.cards { grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 480px)); align-items: start; gap: 16px; }
+.num { font-variant-numeric: tabular-nums; }
+.inv-head { align-items: flex-start; padding: 16px; }
+.inv-head .thumb { width: 52px; height: 68px; }
+.thumb.none { cursor: default; display: grid; place-items: center; text-align: center; }
+.lr .m.st { display: flex; align-items: center; white-space: normal; }
+.lr .m.st .num { white-space: pre; }
+.st { display: flex; align-items: center; }
+.lr .fix { margin-top: 10px; padding-top: 10px; box-shadow: inset 0 1px 0 var(--sep); }
+.lr.btns { gap: 8px; padding-top: 14px; padding-bottom: 16px; }
+.pill.grow { padding-left: 12px; padding-right: 12px; }
+.tc-name { font-size: 20px !important; font-weight: 700 !important; }
+.tc-h { padding: 18px 16px 6px; font-size: 13px; font-weight: 600; color: var(--label-2); position: relative; }
+.kvl .lr.col .t { font-weight: 600; }
+.lr.off .t, .lr.off .m { opacity: .5; }
+.alias { display: flex; flex-direction: column; gap: 12px; }
+.alias-top { display: flex; align-items: flex-start; gap: 12px; }
+.alias-top b { font-size: 17px; font-weight: 600; overflow-wrap: anywhere; }
+.alias-top .muted2 { margin-top: 2px; }
+.alias-name { font-size: 17px; overflow-wrap: anywhere; }
+.alias .pill.big { padding: 0 12px; }
+/* «650 ₸ · Напитки ⌄»: зона нажатия уходит вниз, на строку штрихкода, — там
+   нажимать нечего, а название над ней открывает карточку */
+.catbtn { position: relative; border: 0; padding: 0; background: none; color: var(--accent); font: inherit; cursor: pointer; }
+.catbtn svg { width: 14px; height: 14px; margin-left: 2px; vertical-align: -2px; stroke-width: 2.6; }
+.catbtn::after { content: ''; position: absolute; inset: -4px -8px -20px; }
+.lr .m:has(.catbtn) { overflow: visible; }
+.lr .body > .lr-tap { position: relative; display: block; width: 100%; min-height: 0; }
+.lr .body > .lr-tap::after { content: ''; position: absolute; inset: -18px 0 -4px; }
+.simrow { display: flex; align-items: baseline; gap: 8px; }
+.simrow + .simrow { margin-top: 6px; }
+.simrow > svg { width: 17px; height: 17px; align-self: center; }
+.simrow > .nm { color: var(--label); min-width: 0; }
+table.dense tr.simtr td { border-top: 0; padding-top: 0; }
+.lr.btns .done-btn { margin-left: auto; width: 102px; padding: 0; }
+.hints { max-height: 220px; overflow-y: auto; margin: 0 -12px; }
 
 /* Просмотр фото накладной во весь экран. Своё увеличение вместо зума
    страницы: панель работает как приложение, страница щипком не тянется. */
@@ -742,17 +862,26 @@ details.fold > .fold-body { padding: 0 16px 16px; display: flex; flex-direction:
 
 /* ── Оплата лицензии: форма слева, превью экрана кассы справа ─────────── */
 .payinfo { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; max-width: 980px; }
-.payform { display: flex; flex-direction: column; gap: 12px; }
+.payform, .payform .card { display: flex; flex-direction: column; gap: 14px; }
+.payform .sect-h { margin: 14px 0 -4px; }
+.payform .sect-h:first-child { margin-top: 0; }
+.payform .bigbtn { margin-top: 14px; }
+.payform .moneyin.big input { background: var(--surface); box-shadow: var(--shadow); }
+/* Подпись поля мельче самого поля: без своего кегля копия числа уже, чем число,
+   и ₸ вставал поверх последней цифры */
+.moneyin:not(.big) span { font-size: 17px; }
 .payform label { display: flex; flex-direction: column; gap: 6px; color: var(--label-2); font-size: 13px; }
 .paysteps { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .paystep { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
 /* QR всегда на белом: тёмный QR на тёмной теме телефон не считывает. */
 .qrtile { background: #fff; border-radius: 12px; padding: 6px; width: 148px; height: 148px; }
 .qrtile img { width: 100%; height: 100%; display: block; }
-@media (max-width: 860px) { .payinfo { grid-template-columns: 1fr; } }
+@media (max-width: 860px) { .payinfo { grid-template-columns: 1fr; gap: 28px; } }
 @media (max-width: 420px) { .paysteps { grid-template-columns: 1fr; } }
 
 /* Сводка на компьютере: слева дела, справа обзор. */
+.sum-grid > div > .sect:first-child { margin-top: 28px; }
+@media (min-width: 1100px) { .sum-grid.two > div > .sect:first-child { margin-top: 0; } }
 .sum-grid { display: grid; gap: 0 24px; grid-template-columns: minmax(0, 1fr); }
 @media (min-width: 1100px) { .sum-grid.two { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; } }
 
@@ -778,49 +907,52 @@ details.fold > .fold-body { padding: 0 16px 16px; display: flex; flex-direction:
 
 /* На компьютере то же самое есть в боковом меню — кнопка в углу висела бы
    одна посреди пустой шапки. */
+@media (min-width: 861px) { .navbar { padding-left: 28px; padding-right: 28px; } }
 @media (min-width: 861px) { .only-narrow { display: none !important; } }
 /* Список из строк на широком экране не растягиваем на 1600px: время и
    кнопка звонка уезжали от названия на другой край экрана. */
-@media (min-width: 861px) { .readable { max-width: 880px; } }
-/* Тёмная тема на компьютере: полосы прокрутки и флажки — тёмные. Без этого
-   Windows рисовал светло-серые полосы на чёрном. На телефоне полос нет, и
-   его вид не трогаем. */
-@media (min-width: 861px) { :root[data-theme='dark'] { color-scheme: dark; } }
+@media (min-width: 861px) { .readable { max-width: 880px; } .main .segc { max-width: 480px; } }
+/* Тёмная тема: полосы прокрутки, выбор даты и клавиатура — тёмные. Без этого
+   Windows рисовал светло-серые полосы, а телефон — белый календарь. */
+:root[data-theme='dark'] { color-scheme: dark; }
 
-@media (prefers-reduced-motion: reduce) { .modal, .switch::after { transition: none; } }
-
-/* Вкладки внутри очереди «Товаров» (Без кода / Привязаны…, Неразобранные…) —
-   на ступень тише капсул самих очередей: два одинаковых ряда подряд не
-   говорят, какой из них «куда перейти», а какой «что показать». */
-.main:has(.pagehead .chips) .chips:not(.pagehead .chips) .chip {
-  height: 30px; padding: 0 12px; font-size: 14px; line-height: 30px; background: var(--fill); box-shadow: none;
+/* Лист выезжает снизу; уезжает его копия (.ghost, см. Modal). Движутся только
+   transform и opacity — телефон не пересчитывает раскладку на каждый кадр. */
+.ghost { pointer-events: none; z-index: 49; }
+@media (max-width: 860px) and (prefers-reduced-motion: no-preference) {
+  .backdrop::before { animation: fade-in .26s ease-out; }
+  .modal { animation: sheet-in .26s cubic-bezier(.32, .72, 0, 1); }
+  .ghost::before { animation: fade-out .2s ease-in forwards; }
+  .ghost .modal { animation: sheet-out .2s cubic-bezier(.32, .72, 0, 1) forwards; }
 }
-.main:has(.pagehead .chips) .chips:not(.pagehead .chips) .chip.on { background: var(--accent-tint); color: var(--accent); }
-.main:has(.pagehead .chips) .chips:not(.pagehead .chips) .chip.on .n { color: var(--accent); opacity: .75; }
+@keyframes sheet-in { from { transform: translateY(100%); } }
+@keyframes sheet-out { to { transform: translateY(100%); } }
+@keyframes fade-in { from { opacity: 0; } }
+@keyframes fade-out { to { opacity: 0; } }
+
+@media (prefers-reduced-motion: reduce) { .modal, .switch::after, .navbar, .navtitle, .chev, .fold .chev { transition: none !important; } }
+
+/* Под палец — не меньше 44px: кнопка выглядит как в макете, а нажимается
+   шире. Процент — от самой кнопки, поэтому правило одно на все размеры. */
+.btn, .pill, .chip, .modal .xbtn, .topback, .sel, .svc-foot, .linkbtn, .codebtn, .segc button { position: relative; }
+.btn::after, .pill::after, .chip::after, .ib::after, .modal .xbtn::after, .topback::after, .sel::after, .svc-foot::after, .linkbtn::after, .codebtn::after, .segc button::after {
+  content: ''; position: absolute; inset: min(0px, calc((100% - 44px) / 2));
+}
 
 /* ── «Сводка» → «Сервисы»: лимиты Supabase, Cloudflare, GitHub ──────
-   По макету владельца 17.12.2026: строка «что · сколько из скольких»,
-   под ней полоса — зелёная < 70 %, жёлтая 70–90 %, красная > 90 %. */
-.svc { position: relative; padding: 12px 16px; }
-.svc + .svc::before { content: ''; position: absolute; top: 0; left: 0; right: 0; height: 1px;
+   Полоса — зелёная < 70 %, жёлтая 70–90 %, красная > 90 %. */
+.svc { position: relative; padding: 12px 16px 14px; }
+.svc + .svc::before, .svc + details > summary::before { content: ''; position: absolute; top: 0; left: 16px; right: 0; height: 1px;
   background: var(--sep); transform: scaleY(.5); transform-origin: top; }
-.svc-hd { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
-.svc-hd b { font-size: 15px; font-weight: 700; }
-.svc-hd span { font-size: 12px; color: var(--label-2); }
-.svc-row { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; margin: 7px 0; }
-.svc-row .n { font-size: 13px; color: var(--label); }
-.svc-row .v { font-size: 13px; color: var(--label-2); text-align: right; font-variant-numeric: tabular-nums; }
-.svc-row .bar { grid-column: 1 / 3; height: 6px; border-radius: 3px; background: var(--fill); overflow: hidden; }
-.svc-row .bar i { display: block; height: 100%; border-radius: 3px; background: var(--green); }
-.svc-row.wa .bar i { background: var(--amber); }
-.svc-row.bad .bar i { background: var(--red); }
-.svc-row.wa .v { color: var(--amber); font-weight: 600; }
-.svc-row.bad .v { color: var(--red); font-weight: 600; }
-.svc-note { font-size: 13px; color: var(--label-2); margin: 4px 0 2px; }
-.svc-alert { background: var(--amber-tint); color: var(--amber); border-radius: 12px; padding: 10px 12px;
-  margin: 0 0 10px; font-size: 13px; font-weight: 600; }
-.svc-alert > div { display: flex; gap: 6px; align-items: center; }
-.svc-alert > div + div { margin-top: 4px; }
-.svc-alert svg { width: 15px; height: 15px; flex: none; }
+.svc .ln { font-size: 15px; }
+.svc .ln > :last-child { font-variant-numeric: tabular-nums; color: var(--label-2); }
+.svc .ln + .ln { margin-top: 10px; }
+.svc-m { font-size: 13px; color: var(--label-2); margin-top: 2px; }
+.svc .bar { height: 6px; border-radius: 3px; background: var(--fill); overflow: hidden; margin-top: 8px; }
+.svc .bar i { display: block; height: 100%; border-radius: 3px; background: currentColor; }
+.svc-more > summary { position: relative; list-style: none; display: flex; align-items: center; justify-content: space-between; min-height: 48px; padding: 0 16px; cursor: pointer; font-size: 15px; color: var(--label-2); }
+.svc-more > summary::-webkit-details-marker { display: none; }
+.svc-more > summary .chev svg { width: 18px; height: 18px; }
+.svc-more[open] > summary .chev { transform: rotate(180deg); }
 .svc-foot { display: block; background: none; border: 0; padding: 0; margin: 8px 4px; font: inherit;
-  font-size: 12px; color: var(--label-2); cursor: pointer; text-align: left; }
+  font-size: 13px; color: var(--label-2); cursor: pointer; text-align: left; }

@@ -6,7 +6,7 @@
 // телефоне он начинался на 39 000 px, под всей очередью.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, plural, fmtDate } from '../api'
-import { Modal, toast, confirmDialog, Suggest, SearchBox, Icon, TopSlot, TitleSlot } from '../ui'
+import { Modal, toast, confirmDialog, Suggest, Switch, SearchBox, Icon, TopSlot, TitleSlot, Pager, LoadState, MoneyInput, cap, collapse } from '../ui'
 
 const PER_PAGE = 200
 const PEND_PER = 200   // размер страницы очереди — тот же, что limit на сервере
@@ -85,7 +85,6 @@ export default function Catalog({ mode, narrow, onCounts, onReviewCount, onReloa
   const [since, setSince] = useState('')
   const [sort, setSort] = useState('barcode')
   const [filters, setFilters] = useState(false)
-  const nFilters = (internalOnly ? 1 : 0) + (since ? 1 : 0) + (sort !== 'barcode' ? 1 : 0)
   const [edit, setEdit] = useState(null)   // {row, pending}
   const [bulkCat, setBulkCat] = useState(null)   // { barcodes } | null
   const [catsMgr, setCatsMgr] = useState(false)
@@ -114,8 +113,16 @@ export default function Catalog({ mode, narrow, onCounts, onReviewCount, onReloa
   const counts = useRef(onCounts); counts.current = onCounts
   const rcounts = useRef(onReviewCount); rcounts.current = onReviewCount
 
+  // Сколько загрузок идёт: «Повторить» должна отвечать на нажатие
+  const [loads, setLoads] = useState(0)
+  const read = useCallback((path, body) => {
+    setLoads(n => n + 1)
+    return api(path, body, { read: true }).finally(() => setLoads(n => n - 1))
+  }, [])
+
   // ── Очередь «Новые» ───────────────────────────────────────────────────
   const [pending, setPending] = useState(null)   // null — ещё не грузили
+  const [pendErr, setPendErr] = useState(null)
   const [pendTotal, setPendTotal] = useState(null)
   const [pendPage, setPendPage] = useState(0)
   const [sel, setSel] = useState(() => new Set())
@@ -151,37 +158,74 @@ export default function Catalog({ mode, narrow, onCounts, onReviewCount, onReloa
   const decided = useRef(new Set())
   const bulkLock = useRef(false)
 
+  const pendSeq = useRef(0)
   const loadPending = useCallback(async () => {
     if (mode !== 'new') return
+    const my = ++pendSeq.current
+    const before = new Set(decided.current)
     try {
-      const d = await api('catalog/pending', { internalOnly, since, page: pendPage })
-      decided.current = new Set()
-      setPending(d.rows || []); setPendTotal(d.total ?? null); setSimilar({}); setSel(new Set()); setAllQ(false); setCur(0)
+      const d = await read('catalog/pending', { internalOnly, since, page: pendPage })
+      if (my !== pendSeq.current) return
+      // Одобрили, пока ответ ехал, — в нём эта карточка ещё есть. Не возвращаем.
+      const late = new Set([...decided.current].filter(k => !before.has(k)))
+      decided.current = late
+      const rows = (d.rows || []).filter(r => !late.has(key(r))), have = new Set(rows.map(key))
+      setPendErr(null)
+      setPending(rows); setPendTotal(d.total == null ? null : Math.max(0, d.total - late.size))
+      // Очередь перечитывается и сама, при возврате в панель: выбранное и
+      // проверенное не бросаем, а сорвавшиеся проверки пробуем снова.
+      setSimilar(s => Object.fromEntries(Object.entries(s).filter(([k, v]) => have.has(k) && !v.error)))
+      setSel(s => new Set([...s].filter(k => have.has(k)))); setAllQ(false); setCur(c => Math.min(c, Math.max(0, rows.length - 1)))
       setOrderSeen(new Set(seenRef.current))
-      counts.current?.(d.total ?? (d.rows || []).length)
-    } catch (e) { toast.err(e.message) }
-  }, [mode, internalOnly, since, pendPage])
-  useEffect(() => { loadPending() }, [loadPending])
+      counts.current?.(d.total ?? rows.length)
+    } catch (e) { if (my === pendSeq.current) setPendErr(e.message) }
+  }, [mode, internalOnly, since, pendPage, read])
+  // Другой фильтр или страница — прежние строки под ним не держим
+  useEffect(() => { setPending(null); setSel(new Set()); loadPending() }, [loadPending])
   useEffect(() => {
     if (mode === 'new' && typeof pendTotal === 'number') counts.current?.(pendTotal)
   }, [mode, pendTotal])
 
+  const simFly = useRef(new Set())
   const loadSimilar = useCallback(async (r) => {
     const k = key(r)
-    setSimilar(s => (s[k] ? s : { ...s, [k]: { loading: true } }))
+    if (simFly.current.has(k)) return
+    simFly.current.add(k)
+    setSimilar(s => ({ ...s, [k]: { loading: true } }))
     try {
-      const d = await api('catalog/similar', { q: r.name })
+      const d = await api('catalog/similar', { q: r.name }, { read: true })
       setSimilar(s => ({ ...s, [k]: { rows: d.rows || [] } }))
     } catch (e) { setSimilar(s => ({ ...s, [k]: { rows: [], error: e.message } })) }
+    finally { simFly.current.delete(k) }
   }, [])
-  // «Похожие» — сами, но только для строки, на которую смотрят (курсор или
-  // раскрытая), а не для двухсот сразу.
-  const focused = narrow ? view.find(r => key(r) === open) : view[cur]
+  // «Похожие» — сами: дубль должен быть виден до того, как строку одобрили, а
+  // не после того, как её раскрыли. Но только для строк, которые сейчас на
+  // экране, и по одной за раз: двести запросов на открытие очереди облако
+  // получать не должно.
+  const [onScreen, setOnScreen] = useState([])
   useEffect(() => {
-    if (!focused || !focused.name || similar[key(focused)]) return
-    const t = setTimeout(() => loadSimilar(focused), 250)
+    if (mode !== 'new' || searching || !view.length || typeof IntersectionObserver === 'undefined') return
+    const vis = new Set()
+    const io = new IntersectionObserver((es) => {
+      es.forEach(e => (e.isIntersecting ? vis.add(e.target.dataset.k) : vis.delete(e.target.dataset.k)))
+      setOnScreen([...vis])
+    })
+    document.querySelectorAll('[data-k]').forEach(el => io.observe(el))
+    return () => io.disconnect()
+  }, [mode, searching, view, narrow])
+  const nextSim = view.find(r => r.name && !similar[key(r)] && onScreen.includes(key(r)))
+  const simBusy = Object.values(similar).some(x => x.loading)
+  useEffect(() => {
+    if (!nextSim || simBusy) return
+    const t = setTimeout(() => loadSimilar(nextSim), 150)
     return () => clearTimeout(t)
-  }, [focused, similar, loadSimilar])
+  }, [nextSim, simBusy, loadSimilar])
+  // Раскрытая строка (или под курсором) — вне очереди; сорвалась — ещё раз
+  const focused = narrow ? view.find(r => key(r) === open) : view[cur]
+  const focusKey = focused && key(focused)
+  useEffect(() => {
+    if (focused?.name && !similar[focusKey]?.rows?.length && (!similar[focusKey] || similar[focusKey].error)) loadSimilar(focused)
+  }, [focusKey, loadSimilar])
 
   // Вернуть карточку туда, откуда её только что убрали. Одобрение снимается
   // на сервере, отклонение (DELETE) восстанавливается из строки в браузере.
@@ -214,11 +258,13 @@ export default function Catalog({ mode, narrow, onCounts, onReviewCount, onReloa
     try {
       await api('catalog/' + action, { venue_id: r.venue_id, barcode: r.barcode })
       const word = action === 'approve' ? 'Одобрено' : 'Удалено'
-      if (action === 'approve' || undoable) toast.undo(word, () => undoDecide(r, action))
-      else toast.ok(word)
+      const what = `${word} · ${r.name || r.barcode}`
+      if (action === 'approve' || undoable) toast.undo(what, () => undoDecide(r, action))
+      else toast.ok(what)
       // Строку убираем на месте, а не перечитываем очередь: курсор остаётся,
       // под ним оказывается следующая.
       decided.current.add(k)
+      if (narrow) await collapse(document.querySelector(`[data-k="${CSS.escape(k)}"]`))
       setPending(p => (p || []).filter(x => key(x) !== k))
       // Капсулу обновляет эффект рядом с loadPending — от этого же числа, а не от снимка
       // pendTotal в замыкании, который при быстрых тапах устаревал.
@@ -268,7 +314,7 @@ export default function Catalog({ mode, narrow, onCounts, onReviewCount, onReloa
       if (!res.fail) toast.ok(`${done}: ${res.ok}`)
       else toast.err(`${done}: ${res.ok}, ошибок: ${res.fail}`)
     } catch (e) { toast.err(e.message) }
-    setProgress(null); setSelMode(false)
+    setProgress(null); clearSel()
     loadPending()
   }
 
@@ -307,14 +353,17 @@ export default function Catalog({ mode, narrow, onCounts, onReviewCount, onReloa
 
   // ── Каталог: поиск и категория перепроверки ───────────────────────────
   const [rows, setRows] = useState(null)
+  const [listErr, setListErr] = useState(null)
   const [total, setTotal] = useState(null)
   const [page, setPage] = useState(0)
   const [listSel, setListSel] = useState(() => new Set())
   const [allL, setAllL] = useState(false)
   const [reviewCounts, setReviewCounts] = useState(null)
   const [reviewErr, setReviewErr] = useState(null)
+  const [catsErr, setCatsErr] = useState(null)     // отдельно: ответ счётчиков не должен гасить сбой списка
   // Причина пометки: 'any' — все, иначе одна; выбирается в «Фильтрах».
   const [reason, setReason] = useState('any')
+  const nFilters = (internalOnly ? 1 : 0) + (since ? 1 : 0) + (sort !== 'barcode' ? 1 : 0) + (reason !== 'any' ? 1 : 0)
   const [revCats, setRevCats] = useState(null)
   const [revCat, setRevCat] = useState(null)       // null — список категорий
   const [base, setBase] = useState(() => baseLoad('any'))
@@ -326,16 +375,19 @@ export default function Catalog({ mode, narrow, onCounts, onReviewCount, onReloa
 
   const loadReviewCounts = useCallback(() => {
     if (mode !== 'review') return
-    api('catalog/reviewCounts')
+    read('catalog/reviewCounts')
       .then(d => { setReviewCounts(d.counts || null); setReviewErr(null); rcounts.current?.(d.counts?.any ?? 0) })
       .catch(e => setReviewErr(e.message))
-  }, [mode])
+  }, [mode, read])
   useEffect(() => { loadReviewCounts() }, [loadReviewCounts])
+  const catSeq = useRef(0)
   const loadRevCats = useCallback(() => {
     if (mode !== 'review') return
-    api('catalog/reviewCategories', { review: reason }).then(d => {
+    const my = ++catSeq.current
+    read('catalog/reviewCategories', { review: reason }).then(d => {
+      if (my !== catSeq.current) return
       const list = d.rows || []
-      setRevCats(list)
+      setRevCats(list); setCatsErr(null)
       // Запоминаем «сколько было» для полосы прогресса.
       setBase(() => {
         const b = baseLoad(reason)
@@ -343,9 +395,9 @@ export default function Catalog({ mode, narrow, onCounts, onReviewCount, onReloa
         baseSave(reason, b)
         return b
       })
-    }).catch(() => setRevCats(null))
-  }, [mode, reason])
-  useEffect(() => { loadRevCats() }, [loadRevCats])
+    }).catch(e => { if (my === catSeq.current) setCatsErr(e.message) })
+  }, [mode, reason, read])
+  useEffect(() => { setRevCats(null) }, [reason])      // числа другой причины не показываем
   // Вышли из категории — счётчики заново: внутри карточки уходили в другие
   // категории и снимались ✓, а список держал старые числа, и при повторном
   // входе было «Табачные изделия · 2» над пустым списком (17.12.2026)
@@ -354,19 +406,26 @@ export default function Catalog({ mode, narrow, onCounts, onReviewCount, onReloa
   // Запрос на каждую букву возвращался вразнобой: задержка + счётчик
   // отсекают устаревшие ответы.
   const seq = useRef(0)
+  const shownFor = useRef(null)      // чему отвечают строки на экране
   const listParams = useCallback((p) => searching
     ? { q, page: p, internalOnly, since, sort }
     : { page: p, internalOnly, since, sort, review: hiddenCat ? 'hidden' : reason, ...(hiddenCat ? {} : { category: revCat }) },
   [searching, q, internalOnly, since, sort, hiddenCat, reason, revCat])
   const loadList = useCallback(async () => {
     if (!searching && !inCat) { setRows(null); return }
-    const my = ++seq.current
+    const my = ++seq.current, what = JSON.stringify(listParams(page))
     try {
-      const d = await api('catalog/list', listParams(page))
+      const d = await read('catalog/list', listParams(page))
       if (my !== seq.current) return
+      shownFor.current = what
+      setListErr(null)
       setRows(d.rows || []); setTotal(d.total ?? null)
-    } catch (e) { if (my === seq.current) toast.err(e.message) }
-  }, [searching, inCat, listParams, page])
+    } catch (e) {
+      if (my !== seq.current) return
+      setListErr(e.message)
+      if (shownFor.current !== what) setRows(null)      // находки прошлого запроса под новым — обман
+    }
+  }, [searching, inCat, listParams, page, read])
   useEffect(() => { const t = setTimeout(loadList, searching ? 300 : 0); return () => clearTimeout(t) }, [loadList])
   useEffect(() => { setPage(0); setListSel(new Set()); setAllL(false) }, [q, revCat, reason])
   useEffect(() => { setDone(new Set()); setRevSeen(new Set()) }, [revCat, reason])
@@ -481,7 +540,7 @@ export default function Catalog({ mode, narrow, onCounts, onReviewCount, onReloa
   const rest = Math.max(0, catCnt - done.size)
   const unseen = Math.max(0, rest - [...revSeen].filter(b => !done.has(b)).length)
   const reviewOkCategory = async () => {
-    const label = revCat || 'без категории'
+    const label = revCat || 'Без категории'
     if (!await confirmDialog({
       title: 'Остальные — всё верно?',
       message: `«${label}»: снять пометку «${reason === 'any' ? 'на проверке' : reason}» у ${rest} ${plural(rest, ['карточки', 'карточек', 'карточек'])}.`
@@ -519,7 +578,7 @@ export default function Catalog({ mode, narrow, onCounts, onReviewCount, onReloa
   const big = narrow ? ' grow big' : ''
   const fmtN = (n) => (n ? Number(n).toLocaleString('ru-RU') : '')
   const selectAllBar = selecting && pageAll && fullTotal > shownRows.length && (
-    <div className="plate mut" style={{ marginBottom: 10, fontSize: 14 }}>
+    <div className="plate mut" style={{ marginTop: 16 }}>
       {(listMode ? allL : allQ)
         ? <>Выбраны все {fmtN(fullTotal)} по фильтру. <button className="linkbtn" onClick={clearSel}>Снять выбор</button></>
         : <>Выбрана вся страница — {shownRows.length}.{' '}
@@ -567,12 +626,17 @@ export default function Catalog({ mode, narrow, onCounts, onReviewCount, onReloa
   // Поиск — по всему каталогу, над любой очередью
   const searchBar = (
     <div className="tools">
-      <SearchBox value={q} onChange={setQ} placeholder="Название или штрихкод" />
+      <SearchBox value={q} onChange={setQ} placeholder="Название, штрихкод" />
       <button className="ib gray" aria-label="Фильтры" title="Фильтры" onClick={() => setFilters(true)}>
         {Icon.filter}{nFilters > 0 && <span className="badge">{nFilters}</span>}
       </button>
     </div>
   )
+
+  // Причины пометки — в «Фильтрах»: третий ряд капсул под поиском
+  // отодвигал сам список на полэкрана.
+  const reasons = mode === 'review' && reviewCounts
+    ? Object.entries(reviewCounts).filter(([k, n]) => k !== 'any' && k !== 'hidden' && n > 0) : []
 
   let body
   if (searching) {
@@ -583,6 +647,7 @@ export default function Catalog({ mode, narrow, onCounts, onReviewCount, onReloa
           <button className="linkbtn" onClick={() => setEdit({ row: null })}>+ Штрихкод</button>
         </div>
         {selectAllBar}
+        {(listErr || !rows) && <LoadState error={listErr} loading={loads > 0} onRetry={loadList} />}
         <CatRows rows={rows} narrow={narrow} selecting={selecting} isSel={isSel} toggleOne={toggleOne} long={long}
           onEdit={(r) => setEdit({ row: r })} status />
         <Pager page={page} setPage={setPage} total={total} per={PER_PAGE} />
@@ -597,10 +662,11 @@ export default function Catalog({ mode, narrow, onCounts, onReviewCount, onReloa
               <TitleSlot><button className="sel" onClick={() => setSelMode(true)}>Выбрать</button></TitleSlot>))
           : <div className="lh"><span>сначала свежие</span><span>↑↓ — по строкам · A — одобрить · D, X — выбрать</span></div>}
         {selectAllBar}
-        {pending === null ? <div className="empty">Загрузка…</div>
+        {(pendErr || !pending) && <LoadState error={pendErr} loading={loads > 0} onRetry={loadPending} />}
+        {!pending ? null
           : !pending.length ? <div className="empty">Новых карточек нет — очередь пуста</div>
           : narrow ? (
-            <div className="list" style={{ marginTop: 16 }}>
+            <div className="list">
               {view.map(r => {
                 const k = key(r)
                 return <QueueRow key={k} r={r} sim={similar[k]} seen={seen.has(k)} open={open === k}
@@ -626,8 +692,8 @@ export default function Catalog({ mode, narrow, onCounts, onReviewCount, onReloa
                     {view.map((r, i) => {
                       const k = key(r), sim = similar[k]
                       return [
-                        <tr key={k} ref={i === cur ? curRef : null} onClick={() => setCur(i)}
-                          className={(seen.has(k) ? 'seen ' : '') + (isSel(r) ? 'on' : '')}
+                        <tr key={k} data-k={k} ref={i === cur ? curRef : null} onClick={() => setCur(i)}
+                          className={(seen.has(k) ? 'seen ' : '') + (isSel(r) ? 'on ' : '') + (i === cur ? 'cur' : '')}
                           style={i === cur ? { boxShadow: 'inset 3px 0 0 var(--accent)' } : undefined}>
                           <td><input type="checkbox" style={{ width: 'auto' }} checked={isSel(r)} aria-label="Выбрать"
                             onChange={() => toggleOne(r)} onClick={e => e.stopPropagation()} /></td>
@@ -641,9 +707,11 @@ export default function Catalog({ mode, narrow, onCounts, onReviewCount, onReloa
                           <td><RowPlate r={r} sim={sim} /></td>
                           <td>
                             <div className="acts">
-                              <button className="ib sm gray" title="Похожие карточки в каталоге" aria-label="Похожие"
-                                onClick={e => { e.stopPropagation(); similar[k] ? setSimilar(s => { const n = { ...s }; delete n[k]; return n }) : loadSimilar(r) }}>{Icon.similar}</button>
-                              <button className="ib sm gray" title="Править перед одобрением" aria-label="Править"
+                              {/* Редкое — только у строки под курсором: двадцать
+                                  одинаковых значков в столбик мешали читать */}
+                              <button className="ib sm gray rare" title="Похожие карточки в каталоге" aria-label="Похожие"
+                                onClick={e => { e.stopPropagation(); setCur(i); if (sim?.error) loadSimilar(r) }}>{Icon.similar}</button>
+                              <button className="ib sm gray rare" title="Править перед одобрением" aria-label="Править"
                                 onClick={e => { e.stopPropagation(); openEdit(r, true) }}>{Icon.pencil}</button>
                               <button className="ib sm no" title="Удалить (D — в выбор)" aria-label="Удалить"
                                 onClick={e => { e.stopPropagation(); decide(r, 'reject') }}>{Icon.x}</button>
@@ -653,8 +721,8 @@ export default function Catalog({ mode, narrow, onCounts, onReviewCount, onReloa
                           </td>
                         </tr>,
                         sim && i === cur && (
-                          <tr key={k + '-sim'}>
-                            <td colSpan={7} className="muted2" style={{ paddingTop: 0 }}><Similar r={r} sim={sim} /></td>
+                          <tr key={k + '-sim'} className="simtr">
+                            <td /><td colSpan={6} className="muted"><Similar r={r} sim={sim} /></td>
                           </tr>
                         ),
                       ]
@@ -672,33 +740,20 @@ export default function Catalog({ mode, narrow, onCounts, onReviewCount, onReloa
     // Список категорий перепроверки с прогрессом.
     const list = revCats || []
     const doneCats = Object.entries(base).filter(([c, n]) => n > 0 && !list.some(x => (x.category || '') === c))
-    const reasons = reviewCounts ? Object.entries(reviewCounts).filter(([k, n]) => k !== 'any' && k !== 'hidden' && n > 0) : []
     body = (
       <>
-        {reviewErr && <div className="plate bad" style={{ marginBottom: 10 }}>Не удалось загрузить перепроверку: {reviewErr}</div>}
-        <button className="linkbtn row" style={{ margin: '0 2px 8px', color: 'var(--mut2)', fontSize: 13, gap: 6, flexWrap: 'nowrap' }}
-          onClick={() => setHelp(h => !h)} aria-expanded={help}>
-          Уже работают на кассах — пометка только для вас <span className="chev">{Icon.info}</span>
-        </button>
+        <TitleSlot><button className="ib md gray" aria-label="Что это" title="Что это" aria-expanded={help}
+          onClick={() => setHelp(h => !h)}>{Icon.info}</button></TitleSlot>
         {help && (
-          <div className="plate mut" style={{ marginBottom: 10 }}>
-            Эти карточки одобрены и уходят на кассы — пометка «посмотри» только для вас.
-            Откройте категорию: верно — ✓ на строке; не та категория — смените её прямо в строке;
-            не тот товар — нажмите на строку и поправьте. Если остальное верно — «Остальные — всё верно» внизу.
+          <div className="plate mut" style={{ marginTop: 16 }}>
+            Эти карточки одобрены и уже на кассах — пометка «посмотри» только для вас.
+            Верно — галочка на строке; не та категория — смените прямо в строке;
+            не тот товар — нажмите на строку и поправьте.
           </div>
         )}
-        {reasons.length > 1 && (
-          <div className="chips" style={{ marginBottom: 10 }}>
-            <button className={'chip' + (reason === 'any' ? ' on' : '')} onClick={() => setReason('any')}>
-              Все причины <span className="n">{reviewCounts.any}</span></button>
-            {reasons.map(([k, n]) => (
-              <button key={k} className={'chip' + (reason === k ? ' on' : '')} onClick={() => setReason(k)}>
-                {k} <span className="n">{n}</span></button>
-            ))}
-          </div>
-        )}
-        {revCats === null ? <div className="empty">Загрузка…</div> : (
-          <div className="list">
+        {(reviewErr || catsErr || !revCats) && <LoadState error={catsErr || reviewErr} loading={loads > 0} onRetry={() => { loadRevCats(); loadReviewCounts() }} />}
+        {revCats && (
+          <div className="list readable">
             {!list.length && !reviewCounts?.hidden && <div className="empty">Помеченных карточек нет — всё проверено</div>}
             {list.map(c => {
               const cat = c.category || ''
@@ -708,10 +763,11 @@ export default function Catalog({ mode, narrow, onCounts, onReviewCount, onReloa
                 <button key={cat} className="lr" onClick={() => setRevCat(cat)}>
                   <div className="body">
                     <div className="row" style={{ gap: 8, flexWrap: 'nowrap' }}>
-                      <span className="t">{cat || 'без категории'}</span>
-                      <span className="v spacer" style={{ fontSize: 14 }}>{Number(c.cnt).toLocaleString('ru-RU')}</span>
+                      <span className="t">{cap(cat) || 'Без категории'}</span>
+                      <span className="v spacer">{Number(c.cnt).toLocaleString('ru-RU')}</span>
                     </div>
-                    <div className="progress" style={{ marginTop: 8 }} title={`разобрано ${pct}%`}><i style={{ width: pct + '%' }} /></div>
+                    {/* Пустая полоса у нетронутых — просто серая черта */}
+                    {pct > 0 && <div className="progress" style={{ marginTop: 8 }} title={`разобрано ${pct}%`}><i style={{ width: pct + '%' }} /></div>}
                   </div>
                   <span className="chev">{Icon.chevRight}</span>
                 </button>
@@ -721,10 +777,9 @@ export default function Catalog({ mode, narrow, onCounts, onReviewCount, onReloa
               <div key={'done:' + c} className="lr">
                 <div className="body">
                   <div className="row" style={{ gap: 8, flexWrap: 'nowrap' }}>
-                    <span className="t" style={{ color: 'var(--mut)' }}>{c || 'без категории'}</span>
-                    <span className="spacer" style={{ color: 'var(--ok)', fontSize: 14, fontWeight: 600 }}>✓ готово</span>
+                    <span className="t" style={{ color: 'var(--mut)' }}>{cap(c) || 'Без категории'}</span>
+                    <span className="st t-green spacer">{Icon.check}готово</span>
                   </div>
-                  <div className="progress" style={{ marginTop: 8 }}><i style={{ width: '100%' }} /></div>
                 </div>
               </div>
             ))}
@@ -732,9 +787,9 @@ export default function Catalog({ mode, narrow, onCounts, onReviewCount, onReloa
               <button className="lr" onClick={() => setRevCat(HIDDEN)}>
                 <div className="body">
                   <div className="t">Скрытые с касс</div>
-                  <div className="m">внутренние коды «2…» · вернуть настоящие</div>
+                  <div className="m">внутренние коды «2…»</div>
                 </div>
-                <span className="v muted" style={{ fontSize: 14 }}>{reviewCounts.hidden.toLocaleString('ru-RU')}</span>
+                <span className="v">{reviewCounts.hidden.toLocaleString('ru-RU')}</span>
                 <span className="chev">{Icon.chevRight}</span>
               </button>
             )}
@@ -750,24 +805,22 @@ export default function Catalog({ mode, narrow, onCounts, onReviewCount, onReloa
         {!selecting && (
           <TopSlot>
             <button className="topback" onClick={() => setRevCat(null)}>{Icon.back}Проверка</button>
-            <span className="toptitle">{hiddenCat ? 'Скрытые с касс' : (revCat || 'без категории')} · {catCnt.toLocaleString('ru-RU')}</span>
+            <span className="toptitle">{hiddenCat ? 'Скрытые с касс' : (cap(revCat) || 'Без категории')} · {catCnt.toLocaleString('ru-RU')}</span>
           </TopSlot>
         )}
         {hiddenCat ? (
-          <div className="plate mut" style={{ marginBottom: 10 }}>
+          <div className="plate mut" style={{ marginTop: 16 }}>
             Эти карточки кассы НЕ получают: в основном это внутренние коды «2…» одного магазина —
-            у соседа под тем же номером другой товар. Настоящий заводской код верните на кассы ✓.
+            у соседа под тем же номером другой товар. Настоящий заводской код верните на кассы галочкой.
           </div>
         ) : (
           <>
-            <div className="row" style={{ margin: '0 2px 6px' }}>
-              <span className="muted2">просмотрено {seenN} из {catCnt}</span>
-              <span className="muted2 spacer">✓ — снять пометку</span>
-            </div>
-            <div className="progress" style={{ margin: '0 2px 12px' }}><i style={{ width: (catCnt ? seenN / catCnt * 100 : 0) + '%' }} /></div>
+            <div className="muted2" style={{ marginBottom: 6 }}>Просмотрено {seenN.toLocaleString('ru-RU')} из {catCnt.toLocaleString('ru-RU')}</div>
+            {seenN > 0 && <div className="progress readable"><i style={{ width: (catCnt ? seenN / catCnt * 100 : 0) + '%' }} /></div>}
           </>
         )}
         {selectAllBar}
+        {(listErr || !rows) && <LoadState error={listErr} loading={loads > 0} onRetry={loadList} />}
         <CatRows rows={rows} narrow={narrow} selecting={selecting} isSel={isSel} toggleOne={toggleOne} long={long}
           onEdit={(r) => setEdit({ row: hiddenCat ? { ...r, status: 'hidden' } : r })}
           review={{ done, ok: okOne, cat: (r) => setCatFor(r), hidden: hiddenCat }} />
@@ -784,7 +837,7 @@ export default function Catalog({ mode, narrow, onCounts, onReviewCount, onReloa
       {actbar || (inCat && !hiddenCat && rows && (
         <div className="actbar">
           <button className="bigbtn" disabled={!rest} onClick={reviewOkCategory}>
-            ✓ Остальные {rest.toLocaleString('ru-RU')} — всё верно
+            Остальные {rest.toLocaleString('ru-RU')} — всё верно
             {unseen > 0 && <small>{unseen.toLocaleString('ru-RU')} из них вы ещё не видели</small>}
           </button>
         </div>
@@ -792,32 +845,38 @@ export default function Catalog({ mode, narrow, onCounts, onReviewCount, onReloa
 
       {filters && (
         <Modal title="Фильтры" onClose={() => setFilters(false)}>
-          <label className="row" style={{ gap: 10, color: 'var(--fg)', fontSize: 15 }}>
-            <input type="checkbox" style={{ width: 22, height: 22 }} checked={internalOnly}
-              onChange={e => { setInternalOnly(e.target.checked); setPage(0); setPendPage(0) }} />
-            Только внутренние коды (2…)
-          </label>
+          {reasons.length > 1 && (
+            <div className="menu">
+              {[['any', reviewCounts.any], ...reasons].map(([k, n]) => (
+                <button key={k} className="it" aria-pressed={reason === k} onClick={() => { setReason(k); setFilters(false) }}>
+                  {k === 'any' ? 'Все причины' : cap(k)}<span className="muted2">{fmtN(n)}</span>
+                  <span className="tickslot">{reason === k && Icon.check}</span></button>
+              ))}
+            </div>
+          )}
+          <div className="menu">
+            <div className="it">Только внутренние коды «2…»
+              <Switch label="Только внутренние коды" on={internalOnly} onChange={v => { setInternalOnly(v); setPage(0); setPendPage(0) }} /></div>
+            <label className="it">Изменено с
+              <input type="date" value={since} onChange={e => { setSince(e.target.value); setPage(0); setPendPage(0) }} /></label>
+          </div>
           {internalOnly && <div className="muted2">
             Префикс «2» отдан магазинам под свои коды, но не все такие коды — свои:
             2900094315692 в НКТ значится альбомом. Смотрите на название, а не на цифры.
           </div>}
-          <label>Изменено с
-            <input type="date" value={since} onChange={e => { setSince(e.target.value); setPage(0); setPendPage(0) }} />
-          </label>
-          <label>Порядок в каталоге
-            <select value={sort} onChange={e => { setSort(e.target.value); setPage(0) }}>
-              <option value="barcode">по штрихкоду</option>
-              <option value="updated">сначала свежие</option>
-              <option value="stale">сначала нетронутые</option>
-            </select>
-          </label>
+          <div className="menu" role="radiogroup" aria-label="Порядок в каталоге">
+            {[['barcode', 'По штрихкоду'], ['updated', 'Сначала свежие'], ['stale', 'Сначала нетронутые']].map(([k, label]) => (
+              <button key={k} className="it" role="radio" aria-checked={sort === k} onClick={() => { setSort(k); setPage(0) }}>
+                {label}<span className="muted2">{sort === k && Icon.check}</span></button>
+            ))}
+          </div>
           <div className="menu">
             <button className="it" onClick={() => { setFilters(false); setEdit({ row: null }) }}>{Icon.plus}Добавить штрихкод</button>
             <button className="it" onClick={() => { setFilters(false); setCatsMgr(true) }}>{Icon.pencil}Категории справочника…</button>
           </div>
           <div className="btnrow">
             <button className="bigbtn sec" disabled={!nFilters}
-              onClick={() => { setInternalOnly(false); setSince(''); setSort('barcode'); setPage(0); setPendPage(0) }}>Сбросить</button>
+              onClick={() => { setInternalOnly(false); setSince(''); setSort('barcode'); setReason('any'); setPage(0); setPendPage(0) }}>Сбросить</button>
             <button className="bigbtn" onClick={() => setFilters(false)}>Готово</button>
           </div>
         </Modal>
@@ -836,19 +895,6 @@ export default function Catalog({ mode, narrow, onCounts, onReviewCount, onReloa
   )
 }
 
-// Листалка страниц. Без неё всё глубже 200 строк недостижимо.
-function Pager({ page, setPage, total, per }) {
-  if (!(total > per)) return null
-  const pages = Math.max(1, Math.ceil(total / per))
-  return (
-    <div className="pager">
-      <button className="ib md gray" disabled={page <= 0} onClick={() => setPage(p => p - 1)} aria-label="Назад">{Icon.back}</button>
-      <span><b>{page + 1}</b> из {pages}</span>
-      <button className="ib md gray" disabled={page >= pages - 1} onClick={() => setPage(p => p + 1)} aria-label="Вперёд">{Icon.chevRight}</button>
-    </div>
-  )
-}
-
 // Чем подозрительна карточка — словом в плашке под названием: похожая уже
 // есть в каталоге, тот же штрихкод, внутренний код «2…».
 function RowPlate({ r, sim }) {
@@ -861,6 +907,8 @@ function RowPlate({ r, sim }) {
       {!dup && top && <span className="mark amber" title={'похожа: ' + top.name}>
         похожа {top.match_kind === 'alias' ? '· алиас' : Math.round((top.score || 0) * 100) + '%'}</span>}
       {isInternal(r.barcode) && <span className="mark red" title="внутренний код магазина">код «2…»</span>}
+      {/* Сбой проверки не должен выглядеть как «дублей нет» */}
+      {sim?.error && <span className="mark gray" title={sim.error}>не проверено</span>}
     </>
   )
 }
@@ -869,13 +917,13 @@ function RowPlate({ r, sim }) {
 // нажатие раскрывает «похожие» и правку; долгое нажатие — выбор. Свайпов нет
 // намеренно: промахнувшийся свайп удалял бы карточку.
 function QueueRow({ r, sim, seen, open, selecting, sel, long, onTap, onDecide, onCopy, onEdit }) {
-  const meta = [r.category || 'без категории', fmtPrice(r.price)].filter(Boolean).join(' · ')
+  const meta = [r.category || 'Без категории', fmtPrice(r.price)].filter(Boolean).join(' · ')
   return (
-    <div className={'lr col' + (sel ? ' sel' : '') + (seen && !sel ? ' seen' : '')} {...long}>
+    <div data-k={key(r)} className={'lr col' + (sel ? ' sel' : '') + (seen && !sel ? ' seen' : '')} {...long}>
       <div className="line">
         {selecting && <span className={'cb' + (sel ? ' on' : '')} aria-hidden="true">{sel && Icon.check}</span>}
         <button className="lr-tap" onClick={onTap} aria-expanded={open}>
-          <div className="t">{r.name || 'без названия'}</div>
+          <div className="t wrap">{r.name || 'без названия'}</div>
           <div className="m">{meta}</div>
           <div className="code"><span>{r.barcode}</span><RowPlate r={r} sim={sim} /></div>
         </button>
@@ -886,7 +934,7 @@ function QueueRow({ r, sim, seen, open, selecting, sel, long, onTap, onDecide, o
       </div>
       {open && !selecting && (
         <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <div className="muted2" style={{ fontSize: 15 }}>{sim ? <Similar r={r} sim={sim} /> : 'Ищем похожие…'}</div>
+          <div className="muted">{!r.name ? 'Без названия похожих не найти' : sim ? <Similar r={r} sim={sim} /> : 'Ищем похожие…'}</div>
           <div className="row">
             <button className="pill" onClick={onEdit}>{Icon.pencil}Править</button>
             <button className="pill" onClick={onCopy}>Скопировать код</button>
@@ -900,15 +948,15 @@ function QueueRow({ r, sim, seen, open, selecting, sel, long, onTap, onDecide, o
 // Строки каталога: результаты поиска и категория перепроверки.
 // status — показать состояние карточки; review — ✓ и смена категории в строке.
 function CatRows({ rows, narrow, selecting, isSel, toggleOne, long, onEdit, status, review }) {
-  if (rows === null) return <div className="empty">Загрузка…</div>
+  if (rows === null) return null
   if (!rows.length) return <div className="empty">Ничего не найдено</div>
   return (
-    <div className="list" style={{ marginTop: 16 }}>
+    <div className={'list' + (review ? ' readable' : '')} style={{ marginTop: 16 }}>
       {rows.map(r => {
         const sel = isSel(r)
         const done = review?.done.has(r.barcode)
-        // В перепроверке категория — на кнопке справа, в мете её не повторяем.
-        const meta = [review ? null : r.category || 'без категории', fmtPrice(r.price),
+        // В перепроверке категория — своей кнопкой, в мете её не повторяем.
+        const meta = [review ? null : r.category || 'Без категории', fmtPrice(r.price),
           r.updated_at && !review ? 'изм. ' + fmtDate(r.updated_at) : null].filter(Boolean).join(' · ')
         return (
           <div key={r.barcode} data-bc={r.barcode} className={'lr' + (sel ? ' sel' : '') + (done ? ' done' : '')}
@@ -919,29 +967,31 @@ function CatRows({ rows, narrow, selecting, isSel, toggleOne, long, onEdit, stat
                 : <input type="checkbox" style={{ width: 'auto' }} checked={sel} aria-label="Выбрать" onChange={() => toggleOne(r)} />
             )}
             {done && <span className="mark-done">{Icon.check}</span>}
-            <button className="lr-tap" onClick={() => (selecting ? toggleOne(r) : onEdit(r))}>
-              <div className="t">{r.name || 'без названия'}</div>
+            {review && !selecting ? (
+              <div className="body">
+                <button className="lr-tap" onClick={() => onEdit(r)}><div className="t wrap">{r.name || 'без названия'}</div></button>
+                {/* Категория — здесь же, на второй строке: «не та категория» —
+                    самая частая находка, а капсула справа съедала название. */}
+                <div className="m">{meta && meta + ' · '}{done ? r.category : (
+                  <button className="catbtn" onClick={() => review.cat(r)} title="Сменить категорию">
+                    {r.category || <span className="t-amber">Категория?</span>}{Icon.chevDown}</button>)}</div>
+                <div className="code">{r.barcode}</div>
+              </div>
+            ) : <button className="lr-tap" onClick={() => (selecting ? toggleOne(r) : onEdit(r))}>
+              <div className="t wrap">{r.name || 'без названия'}</div>
               {meta && <div className="m">{meta}</div>}
               <div className="code"><span>{r.barcode}</span>
                 {status && (r.review?.length
                   ? <span className="mark amber">на проверке</span>
                   : r.status === 'hidden' ? <span className="mark gray">скрыта с касс</span>
                     : <span className="mark green">одобрена</span>)}
-                {!review && !status && r.review?.map(x => <span key={x} className="mark amber">{x}</span>)}
               </div>
-            </button>
+            </button>}
             {status && !selecting && <button className="ib sm gray" aria-label="Править" title="Править" onClick={() => onEdit(r)}>{Icon.pencil}</button>}
             {review && !selecting && (done
               ? <span className="muted2">{review.hidden ? 'на кассах' : 'верно'}</span>
-              : <>
-                  {/* Категория — прямо в строке: «не та категория» — самая
-                      частая находка перепроверки. */}
-                  <button className="pill" style={{ padding: '0 10px', fontSize: 13, maxWidth: narrow ? 120 : 200 }}
-                    onClick={() => review.cat(r)} title="Сменить категорию">
-                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{r.category || 'категория?'}</span>{Icon.chevDown}</button>
-                  <button className="ib sm yes" aria-label={review.hidden ? 'Вернуть на кассы' : 'Всё верно'}
-                    title={review.hidden ? 'Вернуть на кассы' : 'Всё верно — снять пометку'} onClick={() => review.ok(r)}>{Icon.check}</button>
-                </>)}
+              : <button className="ib sm yes" aria-label={review.hidden ? 'Вернуть на кассы' : 'Всё верно'}
+                    title={review.hidden ? 'Вернуть на кассы' : 'Всё верно — снять пометку'} onClick={() => review.ok(r)}>{Icon.check}</button>)}
           </div>
         )
       })}
@@ -965,24 +1015,12 @@ function OneCategory({ r, cats, onClose, onPick }) {
 
 function Similar({ r, sim }) {
   if (sim.loading) return <>Ищем похожие…</>
-  if (!sim.rows.length) return <>{sim.error ? 'Ошибка: ' + sim.error : 'Похожих в каталоге нет — это новый товар'}</>
-  return (
-    <>Похожие в каталоге:{' '}
-      {sim.rows.map(s => {
-        const dup = s.barcode === r.barcode
-        return (
-          <span key={s.barcode} title={s.barcode} style={{
-            display: 'inline-block', margin: '2px 6px 2px 0', padding: '1px 7px',
-            borderRadius: 999, background: 'var(--panel2)',
-            color: dup ? 'var(--bad)' : 'inherit',
-          }}>
-            {s.name} · {s.match_kind === 'alias' ? 'алиас' : Math.round((s.score || 0) * 100) + '%'}
-            {dup ? ' · тот же штрихкод!' : ''}
-          </span>
-        )
-      })}
-    </>
-  )
+  if (sim.error) return <>Похожие не проверены: {sim.error}</>
+  if (!sim.rows.length) return <>Похожих в каталоге нет</>
+  return sim.rows.map(s => s.barcode === r.barcode
+    ? <div key={s.barcode} className="simrow t-red">{Icon.alert}<span>Уже в каталоге: {s.name}</span></div>
+    : <div key={s.barcode} className="simrow" title={s.barcode}><span className="nm">{s.name}</span>
+        <span>{s.match_kind === 'alias' ? 'алиас' : Math.round((s.score || 0) * 100) + '%'}</span></div>)
 }
 
 // pending — правка карточки из очереди: сохранение через upsert её же и
@@ -1022,17 +1060,15 @@ function EditModal({ row, pending, cats, onClose, onSaved }) {
         <Suggest value={f.category} onChange={v => setF(x => ({ ...x, category: v }))}
           options={cats} placeholder="начните вводить или выберите" />
       </label>
-      <div className="row">
-        <label style={{ flex: 1 }}>Цена<input value={f.price} onChange={set('price')} /></label>
-        <label style={{ flex: 1 }}>Единица<input value={f.unit} onChange={set('unit')} /></label>
+      <div className="row" style={{ flexWrap: 'nowrap' }}>
+        <label style={{ flex: 1, minWidth: 0 }}>Цена
+          <MoneyInput value={f.price} onChange={v => setF(x => ({ ...x, price: v }))} /></label>
+        <label style={{ flex: 1, minWidth: 0 }}>Единица<input value={f.unit} onChange={set('unit')} /></label>
       </div>
-      <div className="row">
-        {row && !pending && <button className="btn ghost" onClick={remove}>Удалить</button>}
-        <button className="btn ghost spacer" onClick={onClose}>Отмена</button>
-        <button className="btn pri" disabled={busy || !f.barcode.trim() || !f.name.trim()} onClick={save}>
-          {pending ? 'Сохранить и одобрить' : 'Сохранить'}
-        </button>
-      </div>
+      <button className="bigbtn" disabled={busy || !f.barcode.trim() || !f.name.trim()} onClick={save}>
+        {pending ? 'Сохранить и одобрить' : 'Сохранить'}
+      </button>
+      {row && !pending && <button className="btn ghost bad" onClick={remove}>Удалить</button>}
     </Modal>
   )
 }
@@ -1063,11 +1099,8 @@ function BulkCategory({ barcodes, cats, onClose, onDone }) {
         <Suggest value={category} onChange={setCategory} options={cats}
           autoFocus placeholder="начните вводить или выберите" />
       </label>
-      <div className="row">
-        <button className="btn ghost spacer" onClick={onClose}>Отмена</button>
-        {/* Пустое поле стирало категорию у всех выбранных одним нажатием */}
-        <button className="btn pri" disabled={busy || !category.trim()} onClick={go}>Применить</button>
-      </div>
+      {/* Пустое поле стирало категорию у всех выбранных одним нажатием */}
+      <button className="bigbtn" disabled={busy || !category.trim()} onClick={go}>Применить</button>
     </Modal>
   )
 }
@@ -1133,8 +1166,7 @@ function CategoriesModal({ onClose, onDone }) {
 
   return (
     <Modal title="Категории справочника" onClose={onClose} keepOpen>
-      {err && <div className="muted" style={{ color: 'var(--bad)' }}>{err}</div>}
-      {rows === null && !err && <div className="empty">Загрузка…</div>}
+      <LoadState error={err} has={!!rows} onRetry={load} />
       {rows && !rows.length && <div className="empty">Категорий пока нет</div>}
 
       {rows && rows.map(r => (

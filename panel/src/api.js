@@ -1,26 +1,36 @@
 // Один вход в API панели. Пароль лежит в localStorage и уходит заголовком —
 // тот же механизм, что был в старой странице, менять его незачем.
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useState, useCallback, useRef } from 'react'
 
 export const pw = () => localStorage.getItem('panel_pw') || ''
 export const setPw = (v) => localStorage.setItem('panel_pw', v)
 export const logout = () => { localStorage.removeItem('panel_pw'); location.reload() }
 
-export async function api(path, body, opts) {
+const NO_LINK = 'Сервер не ответил — проверьте связь или обновите страницу'
+/** Тело ответа. Оборвалось на полпути при статусе 200 — это сбой связи, а не
+ *  пустой ответ: иначе очередь честно рисовала «всё разобрано». */
+const body = (r) => r.json().catch(() => { if (r.ok) throw new Error(NO_LINK); return {} })
+
+export async function api(path, data, opts) {
   let r
   try {
     r = await fetch('/api/' + path, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-panel-key': pw() },
-      body: JSON.stringify(body || {}),
+      body: JSON.stringify(data || {}),
+      // Чтение не ждём вечно: на плохой связи запрос висел, и экран оставался
+      // на «Загрузка…» без единого способа повторить. Действий это не
+      // касается: оборвать «Одобрить всё» на полпути хуже, чем подождать.
+      // Накладные едут вместе с фотографиями — им даём минуту.
+      signal: opts?.read ? AbortSignal.timeout?.(path === 'invoices/pending' ? 60000 : 20000) : undefined,
     })
   } catch {
     // Браузерное «Failed to fetch» не говорит владельцу ничего и выглядит как
     // поломка вкладки. На деле это оборванное соединение: связь пропала или
     // сервер не смог ответить на этот запрос.
-    throw new Error('Сервер не ответил — проверьте связь и обновите страницу')
+    throw new Error(NO_LINK)
   }
-  const d = await r.json().catch(() => ({}))
+  const d = await body(r)
   // 401 — пароль сменили или он неверен: выкидываем на экран входа сразу,
   // иначе панель молча показывала бы пустые списки.
   //
@@ -31,7 +41,7 @@ export async function api(path, body, opts) {
     if (!opts?.noReload) location.reload()
     throw new Error('Неверный пароль')
   }
-  if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status))
+  if (!r.ok) throw Object.assign(new Error(d.error || ('HTTP ' + r.status)), { data: d })
   return d
 }
 
@@ -43,27 +53,44 @@ export async function api(path, body, opts) {
  * тяжёлый запрос, а на «Каталоге» или «Заявках» он не нужен ни для чего.
  */
 export function useApi(path, body, enabled = true) {
-  const [data, setData] = useState(null)
-  const [error, setError] = useState(null)
-  const [loading, setLoading] = useState(enabled)
-  const [at, setAt] = useState(null)     // когда данные последний раз доехали
-  const key = JSON.stringify(body || {})
+  const key = JSON.stringify(body || {}), id = path + key
+  const [st, setSt] = useState({ id, data: null, error: null, loading: enabled, at: null })
+  const seq = useRef(0)
   const reload = useCallback(() => {
     if (!enabled) return
-    setLoading(true)
-    api(path, JSON.parse(key))
-      .then(d => { setData(d); setError(null); setAt(Date.now()) })
-      .catch(e => setError(e.message))
-      .finally(() => setLoading(false))
-  }, [path, key, enabled])
+    // Номер запроса: ответ на прежнюю вкладку, пришедший позже, новую не затрёт.
+    const my = ++seq.current
+    setSt(s => ({ ...(s.id === id ? s : { data: null, error: null, at: null }), id, loading: true }))
+    api(path, JSON.parse(key), { read: true })
+      .then(d => { if (my === seq.current) setSt({ id, data: d, error: null, loading: false, at: Date.now() }) })
+      .catch(e => { if (my === seq.current) setSt(s => ({ ...s, error: e.message, loading: false })) })
+  }, [path, key, id, enabled])
   useEffect(() => { reload() }, [reload])
-  return { data, error, loading, reload, at }
+  // Сменились параметры («Одобрены» вместо «На проверку») — чужих строк не
+  // показываем ни мгновения: сбой загрузки оставлял их под новой вкладкой.
+  // Повтор того же запроса данные оставляет.
+  return { ...(st.id === id ? st : { data: null, error: null, loading: enabled, at: null }), reload }
+}
+
+/** Реквизиты «Оплаты лицензии»; null — их ещё ни разу не сохраняли.
+ *  no-store: ответ кэшируется на пять минут для касс, а владелец после
+ *  сохранения должен видеть своё, а не вчерашнее. */
+export async function payInfo() {
+  const r = await fetch('/api/pay-info', { cache: 'no-store', signal: AbortSignal.timeout?.(20000) })
+    .catch(() => { throw new Error(NO_LINK) })
+  if (r.status === 404) return null
+  const d = await body(r)
+  if (!r.ok) throw new Error(d.error || 'HTTP ' + r.status)
+  return d
 }
 
 // ── Форматирование ────────────────────────────────────────────────────
 export const fmtDate = (s) => s ? new Date(s).toLocaleDateString('ru-RU') : '—'
 export const daysLeft = (s) => s ? Math.ceil((new Date(s) - Date.now()) / 86400000) : null
 export const daysAgo = (s) => s ? Math.floor((Date.now() - new Date(s)) / 86400000) : null
+/** Сколько раз с тех пор сменилась дата. Для слов «сегодня» и «вчера»: по
+ *  прошедшим суткам вчерашняя вечерняя оплата утром подписывалась «сегодня». */
+export const calDays = (s) => s ? Math.round((new Date().setHours(0, 0, 0, 0) - new Date(s).setHours(0, 0, 0, 0)) / 86400000) : null
 
 /** Слово под число: plural(n, ['раз', 'раза', 'раз']) — формы для 1, 2–4, 5.
  *  Один помощник вместо тернарников по месту: те ломались на 11–14 и 21–24
@@ -146,9 +173,9 @@ export function agoFine(s, empty = 'связи не было') {
 }
 
 export function agoText(s, empty = 'связи не было') {
-  const d = daysAgo(s)
+  const d = calDays(s)
   if (d === null) return empty
-  if (d === 0) return 'сегодня'
+  if (d <= 0) return 'сегодня'
   if (d === 1) return 'вчера'
   return d + ' дн назад'
 }

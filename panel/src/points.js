@@ -5,33 +5,14 @@
 //
 // Строка точки собирается так, чтобы фильтры, сортировка и статус списка
 // работали с ней, как с обычной строкой кассы: те же поля (expires_at,
-// revenue7, last_sale_at…), посчитанные по кассам точки.
-//
-// Выручку складываем: каждая касса присылает только свои продажи, а продажи
-// телефонов точки — одна из касс (касса: electron/services/usage.service.ts).
-// Кассы до этой правки (до релиза после v1.38.0) присылали ещё и зальные
-// заказы соседок — у кафе со столами сумма таких касс завышена, пока они не
-// обновятся.
+// last_sale_at…), посчитанные по кассам точки. Выручку точки не считаем:
+// владельцу панели она не нужна (решение 25.12.2026).
 //
 // Без импортов (React, api.js) — чтобы проверяться в node panel/test.js.
 
 const dayLeft = (s) => (s ? Math.ceil((new Date(s) - Date.now()) / 86400000) : null)
 const live = (c) => c.kind !== 'trial' && !c.revoked && (c.expires_at == null || dayLeft(c.expires_at) > 0)
 const time = (s) => (s ? new Date(s).getTime() : 0)
-
-/** Сумма дневных итогов касс по дням. */
-function mergeDays(members) {
-  const by = new Map()
-  for (const m of members) {
-    for (const d of m.days || []) {
-      const a = by.get(d.day) || { day: d.day, revenue: 0, receipts: 0 }
-      a.revenue += Number(d.revenue) || 0
-      a.receipts += Number(d.receipts) || 0
-      by.set(d.day, a)
-    }
-  }
-  return [...by.values()].sort((a, b) => (a.day < b.day ? -1 : 1))
-}
 
 /** Срок точки — самый ранний среди живых касс: истекает одна — подсвечивается точка. */
 function pointExpiry(members) {
@@ -42,9 +23,8 @@ function pointExpiry(members) {
 }
 
 export function pointRow(point, members) {
-  const sum = (k) => members.reduce((s, m) => s + (Number(m[k]) || 0), 0)
-  const revenue30 = sum('revenue30'), receipts30 = sum('receipts30')
   const lastSale = members.reduce((t, m) => (time(m.last_sale_at) > time(t) ? m.last_sale_at : t), null)
+  const lastSeen = members.reduce((t, m) => (time(m.last_seen_at) > time(t) ? m.last_seen_at : t), null)
   const sorted = [...members].sort((a, b) => String(a.customer || '').localeCompare(String(b.customer || ''), 'ru'))
   return {
     kind: 'point',
@@ -59,14 +39,8 @@ export function pointRow(point, members) {
     machine_id: members.some(m => m.machine_id) ? 'точка' : null,
     expires_at: pointExpiry(members),
     telemetry: members.some(m => m.telemetry),
-    days: mergeDays(members),
-    revenue7: sum('revenue7'),
-    receipts7: sum('receipts7'),
-    revenue30,
-    receipts30,
-    prevRevenue7: sum('prevRevenue7'),
-    avgCheck: receipts30 ? Math.round(revenue30 / receipts30) : 0,
     last_sale_at: lastSale,
+    last_seen_at: lastSeen,
     registers: members.length,
   }
 }

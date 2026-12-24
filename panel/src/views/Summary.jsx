@@ -6,79 +6,45 @@
 //
 // Звонков и WhatsApp здесь нет намеренно: сводка — про решения, звонят из
 // карточки клиента.
-import { useState } from 'react'
-import { daysLeft, daysAgo, money, isLive, plural, paidClaim, agoFine, useApi, isPaySos, sosShort } from '../api'
+import { useEffect, useState } from 'react'
+import { daysLeft, money, plural, paidClaim, agoFine, useApi, isPaySos, sosShort } from '../api'
 import { Icon, Tenge, cap } from '../ui'
 import { RenewSheet, PointRenewModal, sosActive } from './ClientCard'
 import { ApproveModal, isWaiting, whenShort } from './Requests'
 import { BIZ } from './Trials'
-import Payments from './Payments'
+import Payments, { monthMoney } from './Payments'
+import { clientRows, passes } from './Clients'
 import ClaudeUsage from './ClaudeUsage'
 import ServicesUsage from './ServicesUsage'
 
-// Месяц считаем по часам владельца и клиентов — Казахстан, UTC+5 без
-// перехода на летнее время. По UTC декабрь начинался бы 1-го в 05:00 местного,
-// и продление, записанное в полночь, уходило бы в ноябрь.
-const TZ_MS = 5 * 3600000
-const MONTHS = ['январь', 'февраль', 'март', 'апрель', 'май', 'июнь',
-  'июль', 'август', 'сентябрь', 'октябрь', 'ноябрь', 'декабрь']
-
-/** Деньги текущего календарного месяца.
- *  income — продления, записанные с 1-го числа по сейчас.
- *  expected — цены лицензий, чей срок кончается в этом месяце и ещё не продлён:
- *  и впереди (до конца месяца), и уже просроченные с 1-го числа — это тоже
- *  деньги этого месяца, которые пока не пришли. Продлённая лицензия сама
- *  уходит отсюда: её срок переезжает в следующий месяц. */
-export function monthMoney(licenses, now = Date.now()) {
-  const local = new Date(now + TZ_MS)
-  const y = local.getUTCFullYear(), m = local.getUTCMonth()
-  const start = Date.UTC(y, m, 1) - TZ_MS
-  const end = Date.UTC(y, m + 1, 1) - TZ_MS
-  const list = (licenses || []).filter(c => !c.hidden)
-  const income = list.reduce((s, c) => s + (c.renewals || []).reduce((a, r) => {
-    const t = new Date(r.created_at).getTime()
-    return a + (t >= start && t <= now ? (r.amount || 0) : 0)
-  }, 0), 0)
-  const soon = list.filter(c => {
-    if (c.revoked || !c.expires_at) return false
-    const t = new Date(c.expires_at).getTime()
-    return t >= start && t < end
-  })
-  return {
-    month: MONTHS[m],
-    income,
-    expected: soon.reduce((s, c) => s + (c.price || 0), 0),
-    soon,
-    overdue: soon.filter(c => new Date(c.expires_at).getTime() <= now).length,
-    noPrice: soon.filter(c => !c.price).length,
-  }
-}
+export { monthMoney }
 
 /** Сколько «оплатили» ждут продления — это и есть счётчик на вкладке «Сводка». */
 export const paidCount = (licenses) => (licenses || []).filter(c => !c.hidden && paidClaim(c)).length
 
-export default function Summary({ data, onOpen, onFilter, onChanged }) {
+export default function Summary({ data, onOpen, onFilter, onChanged, onReload }) {
   // Скрытые не участвуют в сводке ВООБЩЕ: тестовые кассы владельца, где чеки
   // пробиваются по сто тенге, тянули вниз средний чек всего парка и искажали
   // оборот — цифрам нельзя было верить.
   const licenses = (data.licenses || []).filter(c => !c.hidden)
   const trials = data.trials || []
-  const live = licenses.filter(isLive)
   const req = useApi('requests/list')
+  useEffect(() => { onReload?.(() => req.reload) }, [req.reload, onReload])
   const [renew, setRenew] = useState(null)
   const [renewOne, setRenewOne] = useState(false)
   const [approve, setApprove] = useState(null)
   const [payments, setPayments] = useState(false)
 
-  // Молчащие: не «давно не выходил на связь», а «давно не продавал». Касса
-  // может исправно звонить за лицензией и при этом не пробить ни чека.
-  const silent = live.filter(c => c.telemetry && (daysAgo(c.last_sale_at) ?? 99) >= 3)
-  const expiring = live.filter(c => { const d = daysLeft(c.expires_at); return d !== null && d <= 14 })
-  const expired = licenses.filter(c =>
-    !c.revoked && c.expires_at && daysLeft(c.expires_at) <= 0 && daysLeft(c.expires_at) > -30)
-  const lost = licenses.filter(c =>
-    !c.revoked && c.expires_at && daysLeft(c.expires_at) <= -30).length
-  const hotTrials = trials.filter(t => (t.receipts7 || 0) > 0)
+  // Счётчики — тем же правилом и по тем же строкам, что фильтры «Клиентов»:
+  // точка с двумя кассами — один клиент. Считали кассами, и «Платят 10» на
+  // плитке открывалось списком из девяти.
+  const rows = clientRows(data)
+  const pick = (id) => rows.filter(c => passes(c, id))
+  const live = pick('live'), onTrial = pick('trial'), expiring = pick('expiring'), silent = pick('silent')
+  const idle = pick('all').length - live.length - onTrial.length
+  const expired = expiring.filter(c => daysLeft(c.expires_at) <= 0)
+  const soonest = Math.min(99, ...expiring.map(c => daysLeft(c.expires_at)))
+  const hotTrials = onTrial.filter(t => (t.receipts7 || 0) > 0)
 
   // ── Дела ────────────────────────────────────────────────────────────
   // Нажали на кассе «Я оплатил»: касса стоит, клиент ждёт. Отложенных
@@ -132,7 +98,8 @@ export default function Summary({ data, onOpen, onFilter, onChanged }) {
               <div key={c.subject} className="lr">
                 <span className="tile green">{Icon.cash}</span>
                 <button className="lr-tap" onClick={() => onOpen(c)}>
-                  <div className="t">{c.customer}</div>
+                  {/* Имя целиком: это тот, кому сейчас продлят за деньги */}
+                  <div className="t wrap">{c.customer}</div>
                   <div className="m">Оплатил <b>{c.price ? money(c.price) : '— ₸'}</b></div>
                 </button>
                 <button className="pill pri" onClick={() => setRenew(c)}>Продлить</button>
@@ -142,10 +109,12 @@ export default function Summary({ data, onOpen, onFilter, onChanged }) {
               <div key={r.machine_id} className="lr">
                 <span className="tile accent">{Icon.inbox}</span>
                 <div className="body">
-                  <div className="t">{r.shop || 'Без названия'}</div>
+                  <div className="t wrap">{r.shop || 'Без названия'}</div>
                   <div className="m">{[cap(BIZ[r.business_type] || r.business_type), whenShort(r.created_at)].filter(Boolean).join(' · ')}</div>
                 </div>
-                <button className="pill tint" onClick={() => setApprove(r)}>Одобрить</button>
+                {r.lapsed
+                  ? <button className="pill tint" onClick={() => onOpen({ subject: r.lapsed.id })}>К продлению</button>
+                  : <button className="pill tint" onClick={() => setApprove(r)}>Одобрить</button>}
               </div>
             ))}
             {/* Касса сама сообщила о беде за сутки и с тех пор не ожила */}
@@ -178,20 +147,24 @@ export default function Summary({ data, onOpen, onFilter, onChanged }) {
       <div>
         <section className="sect">
           <h2 className="sect-h">Деньги за {cash.month}</h2>
-          <div className="list cells">
+          <div className="list cells cash">
             {/* Свои деньги, а не чужие: по записанным продлениям */}
             <div className="cell">
               <div className="cell-l">Получено</div>
               <div className="cell-n"><Tenge n={income} short /></div>
-              <div className="cell-c" />
+              <div className="cell-c">{cash.count > 0 && `${cash.count} ${plural(cash.count, ['оплата', 'оплаты', 'оплат'])}`}</div>
             </div>
             <button className="cell" onClick={() => setPayments(true)} aria-label="Платежи по датам">
               <div className="cell-l">Ожидается{Icon.chevRight}</div>
               <div className="cell-n"><Tenge n={expected} short /></div>
-              <div className="cell-c">{noPrice ? `у ${noPrice} нет цены`
-                : soon.length ? [`${soon.length} ${plural(soon.length, ['продление', 'продления', 'продлений'])}`,
-                    overdue ? `${overdue} просрочено` : null].filter(Boolean).join(' · ')
-                : 'до конца месяца нет'}</div>
+              <div className="cell-c">
+                {overdue > 0 && <span className="t-red">{overdue} просрочено</span>}
+                {overdue > 0 && soon.length > overdue && ' · '}
+                {noPrice ? `у ${noPrice} нет цены`
+                  : overdue ? soon.length > overdue && `ещё\u00a0${soon.length - overdue}`
+                    : soon.length ? `${soon.length} ${plural(soon.length, ['продление', 'продления', 'продлений'])}`
+                      : 'до конца месяца нет'}
+              </div>
             </button>
           </div>
         </section>
@@ -200,13 +173,11 @@ export default function Summary({ data, onOpen, onFilter, onChanged }) {
           <h2 className="sect-h">Клиенты</h2>
           <div className="list cells four">
             <Cell label="Платят" n={live.length} onClick={() => onFilter('live')}
-              sub={licenses.length > live.length
-                ? `${licenses.length - live.length} ${plural(licenses.length - live.length, ['неактивный', 'неактивных', 'неактивных'])}` : ''} />
-            <Cell label="На пробе" n={trials.length} onClick={() => onFilter('trial')}
+              sub={idle > 0 ? `${idle} ${plural(idle, ['неактивный', 'неактивных', 'неактивных'])}` : ''} />
+            <Cell label="На пробе" n={onTrial.length} onClick={() => onFilter('trial')}
               sub={hotTrials.length ? `${hotTrials.length} ${plural(hotTrials.length, ['торгует', 'торгуют', 'торгуют'])}` : ''} />
-            <Cell label="Истекают" n={expiring.length} tone="amber" onClick={() => onFilter('expiring')}
-              sub={['за 14 дн', expired.length ? `${expired.length} ${plural(expired.length, ['истекла', 'истекли', 'истекли'])}`
-                : lost ? `${lost} давно` : null].filter(Boolean).join(' · ')} />
+            <Cell label="Истекают" n={expiring.length} tone={!expired.length && soonest <= 3 ? 'amber' : ''} onClick={() => onFilter('expiring')}
+              sub={expired.length ? <><span className="t-red">{expired.length} {plural(expired.length, ['истёк', 'истекли', 'истекли'])}</span> · за 14 дн</> : 'за 14 дн'} />
             <Cell label="Молчат" n={silent.length} tone="red" onClick={() => onFilter('silent')} sub="3+ дня без продаж" />
           </div>
         </section>

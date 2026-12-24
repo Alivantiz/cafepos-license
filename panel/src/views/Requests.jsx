@@ -2,28 +2,29 @@
 // забирает лицензию. Раньше код компьютера приходилось выпрашивать у клиента —
 // ровно то, ради чего заявки и делались.
 import { useState, useEffect } from 'react'
-import { api, useApi, fmtDate, hhmm, daysAgo } from '../api'
-import { Modal, toast, confirmDialog, Icon, tail, telHref, cap, TopSlot } from '../ui'
+import { api, useApi, fmtDate, hhmm, calDays } from '../api'
+import { Modal, toast, confirmDialog, Icon, telHref, cap, TopSlot, LoadState, CopyRow } from '../ui'
 import { BIZ } from './Trials'
 import LicenseForm from './LicenseForm'
 
-/** Ждут решения = заявка есть, а лицензии по ней ещё нет. Остальное — история. */
-export const pendingCount = (rows) =>
-  (rows || []).filter(r => r.status !== 'rejected' && !r.license_id).length
-export const isWaiting = (r) => r.status !== 'rejected' && !r.license_id
+/** Ждут решения = заявка есть, а лицензии по ней ещё нет. issued — одобрена,
+ *  но касса за лицензией не пришла: решать уже нечего. Остальное — история. */
+export const isWaiting = (r) => r.status !== 'rejected' && !r.license_id && !r.issued
+export const pendingCount = (rows) => (rows || []).filter(isWaiting).length
 
 /** Коротко для строки: «09:12» сегодня, «вчера», дальше — «12.12». */
 export const whenShort = (s) => {
   if (!s) return ''
-  const d = daysAgo(s)
-  return d === 0 ? hhmm(s) : d === 1 ? 'вчера' : fmtDate(s).slice(0, 5)
+  const d = calDays(s)
+  return d <= 0 ? hhmm(s) : d === 1 ? 'вчера' : fmtDate(s).slice(0, 5)
 }
 
-export default function Requests({ onApproved, onReload }) {
+export default function Requests({ onApproved, onReload, onOpenId }) {
   const { data, error, loading, reload } = useApi('requests/list')
   useEffect(() => { onReload?.(() => reload) }, [reload, onReload])
   const [approve, setApprove] = useState(null)
   const [tab, setTab] = useState('waiting')
+  const [open, setOpen] = useState(null)     // заявка с раскрытыми подробностями
   const [busy, setBusy] = useState(null)
   const rows = data?.rows || []
 
@@ -39,24 +40,27 @@ export default function Requests({ onApproved, onReload }) {
     catch (e) { toast.err(e.message) } finally { setBusy(null) }
   }
 
-  if (error) return <div className="card" style={{ color: 'var(--red)' }}>{error}</div>
-  if (loading && !data) return <div className="empty">Загрузка…</div>
+  const state = <LoadState error={error} loading={loading} has={!!data} onRetry={reload} />
+  if (!data) return state
 
   // Ждущие решения отдельно от истории: иначе через год это стена из двух сотен
   // карточек, среди которых надо найти одну новую. История — строкой «›» внизу,
   // открывается отдельным экраном.
   const waiting = rows.filter(isWaiting)
-  const history = rows.filter(r => !waiting.includes(r))
+  const sent = rows.filter(r => r.status !== 'rejected' && !r.license_id && r.issued)
+  const history = rows.filter(r => r.status === 'rejected' || r.license_id)
 
-  // Полный код компьютера строку не украшает: хвоста хватает отличить,
-  // полный копируется нажатием.
-  const code = (r) => (
-    <button className="codebtn" title="Скопировать код компьютера" onClick={() => {
-      navigator.clipboard?.writeText(r.machine_id); toast.ok('Код компьютера скопирован')
-    }}>{tail(r.machine_id, 6)}</button>
+  const meta = (r) => [cap(BIZ[r.business_type] || r.business_type), r.contact].filter(Boolean).join(' · ')
+  const toggle = (r) => setOpen(o => (o === r.machine_id ? null : r.machine_id))
+  // Код компьютера и версия решению не помогают — нужны, когда что-то пошло
+  // не так. Поэтому в подробностях, по нажатию на строку.
+  const details = (r) => open === r.machine_id && (
+    <div className="more">
+      <CopyRow label="Код компьютера" text={r.machine_id} />
+      {(r.license_id || r.issued) && <CopyRow label="Лицензия" text={r.license_id || r.issued} />}
+      {r.app_version && <dl className="kv"><dt>Версия кассы</dt><dd>{r.app_version}</dd></dl>}
+    </div>
   )
-  const meta = (r) => [cap(BIZ[r.business_type] || r.business_type), r.app_version].filter(Boolean)
-    .map((x, i) => <span key={i}>{x} · </span>)
 
   if (tab === 'history') {
     return (
@@ -68,15 +72,14 @@ export default function Requests({ onApproved, onReload }) {
         {!history.length ? <div className="empty">История пуста</div> : (
           <div className="list sect readable">
             {history.map(r => (
-              <div className="lr" key={r.machine_id}>
+              <div className="lr stack" key={r.machine_id}>
                 <span className={'tile ' + (r.status === 'rejected' ? 'gray' : 'green')}>{r.status === 'rejected' ? Icon.x : Icon.check}</span>
-                <div className="body">
+                <button className="lr-tap" onClick={() => toggle(r)} aria-expanded={open === r.machine_id}>
                   <div className="ln"><div className="t">{r.shop || 'Без названия'}</div><div className="x">{whenShort(r.created_at)}</div></div>
-                  <div className="m">{meta(r)}{code(r)}</div>
-                  <div className="marks">{r.status === 'rejected' ? <span className="mark red">отклонена</span>
-                    : <span className="mark green">одобрена{r.license_id ? ' · ' + r.license_id : ''}</span>}</div>
-                </div>
+                  <div className="m">{r.status === 'rejected' ? <span className="t-red">отклонена</span> : 'одобрена'}{r.business_type && ' · ' + (BIZ[r.business_type] || r.business_type)}</div>
+                </button>
                 {r.contact && <a className="ib sm" href={telHref(r.contact)} aria-label={'Позвонить ' + r.contact} title={r.contact}>{Icon.phone}</a>}
+                {details(r)}
               </div>
             ))}
           </div>
@@ -87,8 +90,9 @@ export default function Requests({ onApproved, onReload }) {
 
   return (
     <>
+      {error && state}
       <section className="sect readable">
-        <h2 className="sect-h">Ждут <span className="cnt">{waiting.length}</span></h2>
+        {waiting.length > 0 && <h2 className="sect-h">Ждут <span className="cnt">{waiting.length}</span></h2>}
         {!waiting.length ? (
           <div className="list"><div className="lr">
             <span className="tile green">{Icon.check}</span>
@@ -99,12 +103,16 @@ export default function Requests({ onApproved, onReload }) {
             {waiting.map(r => (
               <div className="lr stack" key={r.machine_id}>
                 <span className="tile accent">{Icon.inbox}</span>
-                <div className="body">
-                  <div className="ln"><div className="t">{r.shop || 'Без названия'}</div><div className="x">{whenShort(r.created_at)}</div></div>
-                  <div className="m">{meta(r)}{code(r)}</div>
-                </div>
+                <button className="lr-tap" onClick={() => toggle(r)} aria-expanded={open === r.machine_id}>
+                  <div className="ln"><div className="t wrap">{r.shop || 'Без названия'}</div>
+                    <div className="x">{whenShort(r.created_at)} <span className={'chev fold' + (open === r.machine_id ? ' open' : '')}>{Icon.chevDown}</span></div></div>
+                  <div className="m">{r.lapsed ? <span className="t-red">лицензия истекла {fmtDate(r.lapsed.expires_at).slice(0, 5)}</span> : meta(r)}</div>
+                </button>
+                {details(r)}
                 <div className="acts">
-                  <button className="pill pri" onClick={() => setApprove(r)}>Одобрить</button>
+                  {r.lapsed
+                    ? <button className="pill pri" onClick={() => onOpenId(r.lapsed.id)}>К продлению</button>
+                    : <button className="pill pri" onClick={() => setApprove(r)}>Одобрить</button>}
                   <button className="pill" disabled={busy === r.machine_id} onClick={() => reject(r)}>Отклонить</button>
                   {/* Перед одобрением часто хочется позвонить: телефон — кнопкой,
                       а не текстом, который надо переписывать в звонилку. */}
@@ -115,6 +123,27 @@ export default function Requests({ onApproved, onReload }) {
           </div>
         )}
       </section>
+
+      {/* Одобрили, а касса не пришла: выключена или без интернета. Видно, пока
+          не заберёт, но кнопок нет — второй раз одобрять нечего. */}
+      {sent.length > 0 && (
+        <section className="sect readable">
+          <h2 className="sect-h">Одобрены, ждём кассу</h2>
+          <div className="list">
+            {sent.map(r => (
+              <div className="lr stack" key={r.machine_id}>
+                <span className="tile green">{Icon.check}</span>
+                <button className="lr-tap" onClick={() => toggle(r)} aria-expanded={open === r.machine_id}>
+                  <div className="ln"><div className="t wrap">{r.shop || 'Без названия'}</div>
+                    <div className="x">{whenShort(r.created_at)} <span className={'chev fold' + (open === r.machine_id ? ' open' : '')}>{Icon.chevDown}</span></div></div>
+                  <div className="m">{meta(r)}</div>
+                </button>
+                {details(r)}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       <section className="sect readable">
         <div className="list">
@@ -140,8 +169,9 @@ export function ApproveModal({ r, onClose, onDone }) {
   const submit = async (v) => {
     setBusy(true)
     try {
-      await api('requests/approve', { machine_id: r.machine_id, ...v })
-      toast.ok('Одобрено — касса заберёт лицензию сама')
+      const d = await api('requests/approve', { machine_id: r.machine_id, ...v })
+      if (d.warning) toast.err(d.warning)
+      else toast.ok(d.already ? 'Уже одобрено раньше — срок и цена прежние' : 'Одобрено — касса заберёт лицензию сама')
       onDone()
     } catch (e) { toast.err(e.message) } finally { setBusy(false) }
   }

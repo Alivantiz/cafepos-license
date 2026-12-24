@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 // Разбор ИИ-распознаваний накладных: фото, что распозналось, и решение —
 // «разобрано» (фото удаляется) или «удалить целиком».
 import { api, useApi, plural } from '../api'
-import { toast, confirmDialog, Modal, PhotoView, ActionMenu, Icon } from '../ui'
+import { toast, confirmDialog, Modal, PhotoView, ActionMenu, Icon, Seg, LoadState } from '../ui'
 
 // Выбор модели распознавания. Сперва показываем, как модели показали себя на
 // ЖИВЫХ накладных и сколько это стоит, и только потом даём переключить.
@@ -42,14 +42,7 @@ export function ModelSheet({ onClose }) {
   const usd = (n, digits = 2) => '$' + Number(n).toFixed(digits)
   return (
         <Modal title="Модель распознавания" onClose={onClose}>
-          {err ? (
-            <>
-              <div className="card" style={{ borderColor: 'var(--bad)' }}>{err}</div>
-              <div className="row" style={{ marginTop: 10 }}>
-                <button className="btn sm" onClick={load}>Повторить</button>
-              </div>
-            </>
-          ) : !data ? <div className="empty">Загрузка…</div> : (
+          {err || !data ? <LoadState error={err} onRetry={load} /> : (
             <>
               {/* Деньги только настоящие: расход по записанным токенам, иначе
                   прямо «нет данных». Счёт организации и остаток считает
@@ -83,7 +76,7 @@ export function ModelSheet({ onClose }) {
                       <b>{m.name}</b>
                       <span className="muted2">{m.note}</span>
                       <span style={{ marginLeft: 'auto' }}>
-                        {isCur ? <span className="tag ok">{data.current ? 'сейчас' : 'сейчас (по умолчанию)'}</span>
+                        {isCur ? <span className="mark green">{data.current ? 'сейчас' : 'сейчас (по умолчанию)'}</span>
                           : <button className="btn sm" disabled={busy} onClick={() => pick(m)}>Выбрать</button>}
                       </span>
                     </div>
@@ -140,22 +133,22 @@ function Money({ it }) {
   )
 }
 
-// Метка кода словом, а не только цветом: на телефоне подсказок title не
-// видно, а «зелёный», «жёлтый с ⧉» и «красный с ?» надо было помнить.
-// edit — строку можно поправить нажатием.
-function codeLabel(it) {
+// Состояние кода — словами и значком, а что с ним делать — отдельной кнопкой.
+// Раньше это была одна цветная плашка, и отличить «просто состояние» от
+// «нажми сюда» можно было, только нажав.
+function codeState(it) {
   if (it.code) {
     if (it.code_done) {
-      if (it.code_state === 'rejected') return { tone: 'mut', text: 'отклонено как «не товар»', color: 'var(--mut2)' }
-      return { tone: 'mut', text: it.code_fixed ? '✎ вбит вручную' : 'уже в словаре', color: 'var(--mut)' }
+      if (it.code_state === 'rejected') return { icon: Icon.ban, text: 'не товар' }
+      return { icon: Icon.check, text: it.code_fixed ? 'вбит вручную' : 'уже в словаре' }
     }
-    // Жёлтый — код читается и сошёлся, но достался ещё какой-то строке этой
-    // накладной: ИИ протянул одно значение вниз по столбцу.
-    if (it.code_dup) return { tone: 'warn', text: '⧉ код у двух строк', color: 'var(--warn)', edit: true }
-    return { tone: 'ok', text: '✓ привяжется', color: 'var(--ok)' }
+    // Код читается и сошёлся, но достался ещё какой-то строке этой накладной:
+    // ИИ протянул одно значение вниз по столбцу.
+    if (it.code_dup) return { tone: 't-amber', icon: Icon.alert, text: 'код у двух строк', act: 'Исправить' }
+    return { tone: 't-green', icon: Icon.check, text: 'привяжется' }
   }
-  if (it.code_bad) return { tone: 'bad', text: '? ошибка в коде', color: 'var(--bad)', edit: true }
-  return { tone: 'mut', text: 'без кода — вбить', color: 'var(--mut2)', edit: true }
+  if (it.code_bad) return { tone: 't-red', icon: Icon.alert, text: 'ошибка в коде', act: 'Исправить' }
+  return { text: 'без кода', act: 'Вбить код' }
 }
 
 export default function Invoices({ onReload, onCounts }) {
@@ -165,7 +158,6 @@ export default function Invoices({ onReload, onCounts }) {
   const { data, error, loading, reload } = useApi('invoices/pending', { reviewed })
   useEffect(() => { onReload?.(() => reload) }, [reload, onReload])
   const rows = data?.rows || []
-  const [legend, setLegend] = useState(false)
   const [menu, setMenu] = useState(null)       // id накладной с открытым «⋯»
   useEffect(() => { if (!reviewed && data) onCounts?.(data.total ?? rows.length) }, [data, reviewed])
 
@@ -235,162 +227,124 @@ export default function Invoices({ onReload, onCounts }) {
     })
   }
 
-  if (error) return <div className="card" style={{ borderColor: 'var(--bad)' }}>{error}</div>
-  if (loading && !data) return <div className="empty">Загрузка…</div>
-
-  const mb = (b) => b >= 1048576 ? Math.round(b / 1048576) + ' МБ' : Math.round(b / 1024) + ' КБ'
   const when = (s) => s ? new Date(s).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : ''
+  // «Готово» стирает фото, а код без бумаги вбить уже не с чего — поэтому
+  // спрашиваем, но только когда такие строки остались.
+  const finish = async (r, left) => {
+    if (left && !await confirmDialog({
+      title: 'Удалить фото накладной?',
+      message: `Без кода ${plural(left, ['осталась', 'осталось', 'осталось'])} ${left} ${plural(left, ['строка', 'строки', 'строк'])}. Вбить код потом будет не с чего.`,
+      confirmText: 'Удалить фото',
+    })) return
+    review(r.id)
+  }
 
   return (
     <>
-      <div className="row" style={{ flexWrap: 'nowrap', marginBottom: 10, gap: 8 }}>
-        <div className="chips" style={{ flex: 1 }}>
-          {[[false, 'Неразобранные'], [true, 'Разобранные']].map(([id, label]) => (
-            <button key={String(id)} className={'chip' + (reviewed === id ? ' on' : '')} onClick={() => setReviewed(id)}>
-              {label}{reviewed === id && data?.total != null && <span className="n">{data.total}</span>}
-            </button>
-          ))}
-        </div>
-        <button className="ib sm" aria-label="Что значат метки" title="Что значат метки" aria-pressed={legend}
-          onClick={() => setLegend(v => !v)}>{Icon.info}</button>
-      </div>
-
-      {legend && (
-        <div className="plate mut" style={{ marginBottom: 10, display: 'grid', gap: 4 }}>
-          <span><b style={{ color: 'var(--ok)' }}>✓ привяжется</b> — код сошёлся, привяжется кнопкой</span>
-          <span><b style={{ color: 'var(--warn)' }}>⧉ код у двух строк</b> — тот же код у другой строки; нажмите и привяжите по одной</span>
-          <span><b style={{ color: 'var(--bad)' }}>? ошибка в коде</b> — контрольная цифра не сходится; нажмите и поправьте</span>
-          <span><b>✎ вбит вручную</b> · <b>уже в словаре</b> — делать нечего</span>
-        </div>
-      )}
-      {/* Место кончается молча: база бесплатного тарифа не бесконечная, а
-          весит в ней именно base64 фотографий. */}
-      {data?.photos?.count > 0 && (
-        <div className="muted2" style={{ margin: '0 2px 10px' }}>
-          фото хранится у {data.photos.count} накладных{data.photos.approx_bytes ? ` · ≈${mb(data.photos.approx_bytes)}` : ''}
-          {' '}— «Готово» удаляет фото
-        </div>
-      )}
+      <Seg label="Накладные" value={reviewed} onChange={setReviewed} opts={[[false, 'Неразобранные'], [true, 'Разобранные']]
+        .map(([id, label]) => [id, <>{label}{reviewed === id && data?.total != null && <span className="n">{data.total}</span>}</>])} />
+      {(error || !data) && <LoadState error={error} loading={loading} has={!!data} onRetry={reload} />}
 
       {photo && <PhotoView src={photo} alt="Фото накладной" onClose={() => setPhoto(null)} />}
 
-      {!rows.length && (
+      {data && !rows.length && (
         <div className="empty">{reviewed ? 'Разобранных накладных пока нет' : 'Неразобранных накладных нет'}</div>
       )}
 
-      {/* Раньше писали «показано 40 из 137», а посмотреть остальное было
-          нечем. Объясняем, что список сам сократится по мере разбора. */}
-      {!reviewed && rows.length > 0 && data?.total != null && data.total > rows.length && (
-        <div className="muted2" style={{ marginBottom: 10 }}>
-          показано {rows.length} из {data.total} — остальные появятся здесь по мере разбора
-        </div>
-      )}
-      <div className="grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', alignItems: 'start' }}>
+      <div className="grid cards">
       {rows.map(r => {
         const items = r.items || []
-        const errors = items.filter(it => !it.code && it.code_bad).length
+        const states = items.map(codeState)
+        const left = states.filter(s => s.act).length
         const src = r.image_b64 ? `data:${r.image_mime || 'image/jpeg'};base64,${r.image_b64}` : null
+        const n = r.item_count || items.length
         return (
-        <div className="card" key={r.id} style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <div className="row" style={{ flexWrap: 'nowrap', alignItems: 'flex-start', gap: 12 }}>
+        <div className="list" key={r.id}>
+          <div className="lr inv-head">
             {/* Миниатюра вместо снимка на весь экран: позиции видны сразу, а
                 фото во весь экран — по нажатию (щипок, двойное касание). */}
             {src
               ? <button className="thumb" title="Открыть фото" aria-label="Открыть фото накладной" onClick={() => setPhoto(src)}>
                   <img alt="" src={src} />
                 </button>
-              : <div className="thumb" style={{ cursor: 'default', display: 'flex', alignItems: 'center', justifyContent: 'center', textAlign: 'center' }}>
-                  <span className="muted2" style={{ fontSize: 12 }}>фото удалено</span></div>}
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontSize: 16, fontWeight: 650, overflowWrap: 'anywhere' }}>{r.supplier || 'Без поставщика'}</div>
-              <div className="muted2" style={{ marginTop: 2 }}>
-                {r.item_count || items.length} {plural(r.item_count || items.length, ['позиция', 'позиции', 'позиций'])} · {when(r.created_at)}
-                {r.model ? ` · ${r.model}` : ''}
-              </div>
-              <div className="row" style={{ gap: 6, marginTop: 8 }}>
-                {r.code_count > 0 && <span className="why ok">{r.code_count} {plural(r.code_count, ['привяжется', 'привяжутся', 'привяжутся'])}</span>}
-                {r.code_dup_count > 0 && <span className="why warn">{r.code_dup_count} у двух строк</span>}
-                {errors > 0 && <span className="why bad">{errors} {plural(errors, ['ошибка', 'ошибки', 'ошибок'])}</span>}
-              </div>
+              : <div className="thumb none"><span className="muted2">фото удалено</span></div>}
+            <div className="body">
+              <div className="t wrap">{r.supplier || 'Без поставщика'}</div>
+              <div className="m">{n} {plural(n, ['позиция', 'позиции', 'позиций'])} · {when(r.created_at)}</div>
+              {left > 0 && <div className="m">без кода {left}</div>}
             </div>
-          </div>
-
-          <div className="list">
-            {items.map((it, i) => {
-              const lab = codeLabel(it)
-              const code = it.code || it.code_bad
-              return (
-                <div key={i} className="lr col" style={{ padding: '9px 12px', minHeight: 0 }}>
-                  <div className="line" style={{ alignItems: 'flex-start' }}>
-                    <div className="body">
-                      <div className="t wrap" style={{ fontSize: 14.5 }}>
-                        {it.name || ''}
-                        {/* Кратность упаковки — то, из-за чего чаще всего ошибается
-                            приёмка: показываем её отдельно и заметно. */}
-                        {it.pack_size > 1 && <b style={{ color: 'var(--accent)' }}> ×{it.pack_size}</b>}
-                      </div>
-                      <div className="m wrap" style={{ marginTop: 2 }}><Money it={it} /></div>
-                      {code && <div className="mono" style={{ color: lab.color, fontSize: 14, marginTop: 2, fontWeight: lab.tone === 'mut' ? 400 : 600 }}>{code}</div>}
-                    </div>
-                    {lab.edit
-                      ? <button className={'why ' + lab.tone} style={{ border: 0, cursor: 'pointer', font: 'inherit', fontSize: 13, fontWeight: 600 }}
-                          title="Нажмите, чтобы вбить или поправить код" onClick={() => open(r.id, i, code || '')}>{lab.text}</button>
-                      : <span className={'why ' + lab.tone}>{lab.text}</span>}
-                  </div>
-                  {/* Чем красный код МОГ быть: замена одной цифры, прошедшая
-                      контрольную сумму и нашедшаяся в справочнике. */}
-                  {it.code_fix?.length > 0 && edit !== `${r.id}:${i}` && (
-                    <div className="muted2" style={{ paddingTop: 4 }}>
-                      {it.code_fix.map(f => (
-                        <div key={f.barcode} style={{ padding: '2px 0' }}>
-                          похоже, <b className="mono">{f.barcode}</b> — {f.name}
-                          <button className="btn sm" style={{ marginLeft: 8 }}
-                            onClick={() => { open(r.id, i, f.barcode) }}>подставить</button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                  {/* Правка кода на месте. Контрольную сумму тут не требуем:
-                      владелец держит накладную в руках, а панель — нет. */}
-                  {edit === `${r.id}:${i}` && (
-                    <div className="row" style={{ gap: 8, padding: '8px 0 2px', flexWrap: 'nowrap' }}>
-                      <input value={val} onChange={e => setVal(e.target.value.replace(/\D/g, ''))}
-                        inputMode="numeric" autoFocus placeholder="Штрихкод с бумаги" className="mono"
-                        onKeyDown={e => { if (e.key === 'Enter') bindOne(r.id, i) }}
-                        style={{ flex: 1, minWidth: 0 }} />
-                      <button className="pill pri" disabled={val.length < 8} onClick={() => bindOne(r.id, i)}>Привязать</button>
-                      <button className="ib sm no" aria-label="Отмена" onClick={() => setEdit(null)}>{Icon.x}</button>
-                    </div>
-                  )}
-                </div>
-              )
-            })}
-          </div>
-
-          <div className="row" style={{ flexWrap: 'nowrap' }}>
-            {/* Кнопка — только когда есть что привязывать. Исчезнувшая кнопка
-                молчит о том, почему её нет, — вместо неё состояние словами. */}
-            {r.code_count > 0
-              ? <button className="pill pri grow big" disabled={busy === r.id} onClick={() => bindCodes(r.id)}>
-                  Привязать {r.code_count} {plural(r.code_count, ['код', 'кода', 'кодов'])}
-                </button>
-              : <span className="muted2" style={{ flex: 1 }}>
-                  {r.code_dup_count > 0 && r.code_total === 0
-                    ? `Кнопкой не привязать: ${r.code_dup_count} ${plural(r.code_dup_count, ['код встречается', 'кода встречаются', 'кодов встречаются'])} у нескольких строк. Проверьте по фото и привяжите по одному`
-                    : r.code_total > 0 ? 'Все коды этой накладной уже в словаре' : 'Кодов для привязки нет'}
-                </span>}
-            <button className="ib" aria-label="Ещё действия" title="Ещё" disabled={busy === r.id}
+            <button className="ib sm gray" aria-label="Ещё действия" title="Ещё" disabled={busy === r.id}
               onClick={() => setMenu(r.id)}>{Icon.more}</button>
           </div>
-          {!reviewed && (
-            <button className="bigbtn sec" disabled={busy === r.id} onClick={() => review(r.id)}>
-              {busy === r.id ? 'Секунду…' : 'Готово — удалить фото накладной'}
-            </button>
+
+          {items.map((it, i) => {
+            const st = states[i]
+            const code = it.code || it.code_bad
+            const editing = edit === `${r.id}:${i}`
+            return (
+              <div key={i} className="lr col">
+                <div className="line">
+                  <div className="body">
+                    <div className="t wrap">
+                      {it.name || ''}
+                      {/* Кратность упаковки — то, из-за чего чаще всего ошибается
+                          приёмка: показываем её отдельно и заметно. */}
+                      {it.pack_size > 1 && <b style={{ color: 'var(--accent)' }}> ×{it.pack_size}</b>}
+                    </div>
+                    <div className="m wrap"><Money it={it} /></div>
+                  </div>
+                  {st.act && !editing && <button className={'pill' + (it.code_fix?.length ? '' : ' tint')} onClick={() => open(r.id, i, code || '')}>{st.act}</button>}
+                </div>
+                {(code || !st.act) && <div className={'m st ' + (st.tone || '')}>{st.icon}{code && <span className="num">{code} · </span>}{st.text}</div>}
+                {/* Чем красный код МОГ быть: замена одной цифры, прошедшая
+                    контрольную сумму и нашедшаяся в справочнике. */}
+                {!editing && it.code_fix?.map(f => (
+                  <div key={f.barcode} className="line fix">
+                    <div className="body"><div className="m wrap">Похоже: {f.name}</div><div className="m num">{f.barcode}</div></div>
+                    <button className="pill tint" onClick={() => open(r.id, i, f.barcode)}>Подставить</button>
+                  </div>
+                ))}
+                {/* Правка кода на месте. Контрольную сумму тут не требуем:
+                    владелец держит накладную в руках, а панель — нет. */}
+                {editing && (
+                  <div className="row" style={{ flexWrap: 'nowrap', marginTop: 10 }}>
+                    <input value={val} onChange={e => setVal(e.target.value.replace(/\D/g, ''))}
+                      inputMode="numeric" autoFocus placeholder="Штрихкод" aria-label="Штрихкод с бумаги"
+                      onKeyDown={e => { if (e.key === 'Enter') bindOne(r.id, i) }}
+                      style={{ flex: 1, minWidth: 0 }} />
+                    <button className="pill pri" disabled={val.length < 8} onClick={() => bindOne(r.id, i)}>Привязать</button>
+                    <button className="ib sm no" aria-label="Отмена" onClick={() => setEdit(null)}>{Icon.x}</button>
+                  </div>
+                )}
+              </div>
+            )
+          })}
+
+          {/* Пока вбивают код, нижнего ряда нет: под клавиатурой он оказывался
+              вплотную к полю, и «Готово» ловило промах. */}
+          {(r.code_count > 0 || !reviewed) && !String(edit).startsWith(r.id + ':') && (
+            <div className="lr btns">
+              {/* Кнопка привязки — только когда есть что привязывать */}
+              {r.code_count > 0 && (
+                <button className="pill pri grow big" disabled={busy === r.id} onClick={() => bindCodes(r.id)}>
+                  Привязать {r.code_count} {plural(r.code_count, ['код', 'кода', 'кодов'])}
+                </button>
+              )}
+              {/* Всегда справа и одного размера: «Привязать» после нажатия
+                  исчезает, и «Готово», занявшее её место, ловило второй тап —
+                  а оно удаляет фото. */}
+              {!reviewed && <button className="pill big done-btn" disabled={busy === r.id} onClick={() => finish(r, left)}>
+                {busy === r.id ? '…' : 'Готово'}</button>}
+            </div>
           )}
         </div>
         )
       })}
       </div>
+      {/* Список сам сократится по мере разбора, листать его нечем. */}
+      {!reviewed && rows.length > 0 && data.total > rows.length && (
+        <div className="muted2" style={{ marginTop: 16 }}>показано {rows.length} из {data.total}</div>
+      )}
       {menu != null && <ActionMenu title={rows.find(r => r.id === menu)?.supplier || 'Накладная'} onClose={() => setMenu(null)}
         items={[{ label: 'Удалить распознавание', icon: Icon.trash, bad: true, onClick: () => remove(menu) }]} />}
     </>

@@ -10,7 +10,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 import { reviewFilter, REVIEW_REASONS } from './public/_worker.js'
-import { pointExpiresAt, window_, isoDay, groupAliases, invoiceItemCode, invoiceCodePairs, dupBarcodes, invoiceNameKey, oneDigitFixes, modelStats, modelCost, bareModel, claudeUsageReply, servicesUsageReply, pushEvents, encryptPush, b64u, EXPIRE_SOON_DAYS } from './public/_worker.js'
+import { pointExpiresAt, kzDay, groupAliases, invoiceItemCode, invoiceCodePairs, dupBarcodes, invoiceNameKey, oneDigitFixes, modelStats, modelCost, bareModel, claudeUsageReply, servicesUsageReply, pushEvents, encryptPush, b64u, EXPIRE_SOON_DAYS } from './public/_worker.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const WORKER_PATH = path.join(__dirname, 'public', '_worker.js')
@@ -522,48 +522,140 @@ async function testServerRoutes() {
   console.log('серверные маршруты: OK')
 }
 
-// ── Свёртки дневных итогов ────────────────────────────────────────────
-// Единственная в панели логика, где можно молча посчитать деньги неверно.
-function testUsageWindows() {
-  const day = (shift) => isoDay(shift)
+// ── Деньги: одно продление — один раз ─────────────────────────────────
+// Настоящий воркер на маленькой базе в памяти, которая понимает условия eq /
+// lt / gte / in / not.is.true / is.null — те, на которых держится защита.
+async function testMoneyOnce() {
+  const tmp = path.join(os.tmpdir(), 'imag_panel_money_test_' + Date.now() + '.mjs')
+  fs.copyFileSync(WORKER_PATH, tmp)
+  let worker
+  try { worker = (await import(pathToFileURL(tmp).href)).default } finally { fs.unlinkSync(tmp) }
+  const D = 86400000, at = (d) => new Date(Date.now() + d * D).toISOString()
+  let db, journalFails = false, blip = 0
+  const fits = (row, [k, cond]) => {
+    if (['select', 'order', 'limit'].includes(k)) return true
+    const v = row[k] ?? null, arg = cond.slice(cond.indexOf('.') + 1), t = (x) => (/^\d{4}-/.test(x) ? +new Date(x) : x)
+    if (cond === 'is.null') return v === null
+    if (cond === 'not.is.true') return v !== true
+    if (cond.startsWith('in.')) return arg.slice(1, -1).split(',').map(x => x.replace(/"/g, '')).includes(String(v))
+    if (v === null) return false
+    if (cond.startsWith('eq.')) return t(String(v)) === t(arg)
+    if (cond.startsWith('neq.')) return String(v) !== arg
+    if (cond.startsWith('lt.')) return t(v) < t(arg)
+    if (cond.startsWith('gte.')) return t(v) >= t(arg)
+    throw new Error('условие ' + cond)
+  }
+  const real = global.fetch
+  global.fetch = async (url, init = {}) => {
+    const u = new URL(url), name = u.pathname.split('/').pop(), rows = db[name] || (db[name] = [])
+    const hit = rows.filter(r => [...u.searchParams].every(p => fits(r, p)))
+    if (init.method === 'POST') {
+      if (name === 'license_renewals' && journalFails) return new Response('{}', { status: 500 })
+      const add = [].concat(JSON.parse(init.body)).map((r, i) => ({ id: 'N' + (rows.length + i + 1), created_at: at(0), ...r }))
+      rows.push(...add)
+      return new Response(JSON.stringify(add), { status: 201 })
+    }
+    if (init.method === 'PATCH') { hit.forEach(r => Object.assign(r, JSON.parse(init.body))); return new Response(JSON.stringify(hit), { status: 200 }) }
+    if (name === 'licenses' && blip-- > 0) return new Response('{}', { status: 503 })
+    return new Response(JSON.stringify(hit), { status: 200 })
+  }
+  const call = async (p, body) => {
+    const r = await worker.fetch(new Request('https://x.test/api/' + p, { method: 'POST', headers: { 'x-panel-key': 'secret' }, body: JSON.stringify(body || {}) }),
+      { PANEL_PASSWORD: 'secret', SUPABASE_URL: 'https://db.test', SUPABASE_SERVICE_ROLE_KEY: 'k' })
+    return { status: r.status, ...(await r.json()) }
+  }
+  const left = (id) => Math.round((new Date(db.licenses.find(l => l.id === id).expires_at) - Date.now()) / D)
+  try {
+    // Ответ потерялся — нажали второй раз с тем же увиденным сроком
+    const seen = at(2)
+    db = { licenses: [{ id: 'A', customer: 'Кафе', expires_at: seen, revoked: false }] }
+    assert.strictEqual((await call('renew', { id: 'A', days: 30, amount: 8000, seen })).status, 200)
+    const again = await call('renew', { id: 'A', days: 30, amount: 8000, seen })
+    assert.ok(again.status === 200 && again.already, 'повтор — тот же успех, а не второе продление')
+    assert.strictEqual(again.expires_at, db.licenses[0].expires_at)
+    assert.strictEqual(left('A'), 32, 'срок сдвинут один раз')
+    assert.strictEqual(db.license_renewals.length, 1, 'оплата одна')
+    // Оборвалось между сроком и оплатой — повтор дописывает оплату, срок не трогает
+    db.license_renewals = []
+    const fix = await call('renew', { id: 'A', days: 30, amount: 8000, seen })
+    assert.ok(fix.status === 200 && left('A') === 32 && db.license_renewals.length === 1 && db.license_renewals[0].amount === 8000)
+    // Срок изменил кто-то другой — говорим об этом и ничего не делаем
+    const other = await call('renew', { id: 'A', days: 90, amount: 8000, seen })
+    assert.ok(other.status === 409 && other.code === 'moved' && other.expires_at === db.licenses[0].expires_at && left('A') === 32)
+    // Следующий месяц: срок увидели новый — продлеваем как обычно
+    assert.strictEqual((await call('renew', { id: 'A', days: 30, amount: 8000, seen: db.licenses[0].expires_at })).status, 200)
+    assert.strictEqual(left('A'), 62)
 
-  // Ровно на границе окна: -7 входит, -8 нет. Иначе «выручка за неделю»
-  // незаметно превращается в выручку за восемь дней.
-  let w = window_([
-    { day: day(-8), revenue: 1000, receipts: 1 },
-    { day: day(-7), revenue: 2000, receipts: 2 },
-    { day: day(0), revenue: 3000, receipts: 3 },
-  ])
-  assert.equal(w.revenue7, 5000, 'в неделю входят -7 и сегодня')
-  assert.equal(w.receipts7, 5)
-  assert.equal(w.revenue30, 6000, 'в месяц входит всё')
+    // Два устройства разом: увидели одно и то же, сервер прочитал одно и то же
+    db = { licenses: [{ id: 'A', customer: 'Кафе', expires_at: seen, revoked: false }] }
+    const both = await Promise.all([1, 2].map(() => call('renew', { id: 'A', days: 30, amount: 8000, seen })))
+    assert.deepStrictEqual(both.map(r => r.status).sort(), [200, 409], 'проходит одно')
+    assert.strictEqual(db.license_renewals.length, 1)
 
-  // Средний чек считается от тридцати дней, а не от недели.
-  w = window_([
-    { day: day(-20), revenue: 10000, receipts: 5 },
-    { day: day(-1), revenue: 5000, receipts: 5 },
-  ])
-  assert.equal(w.avgCheck, 1500, '15000 / 10')
+    // Оплата не записалась — срок сдвинут, но об этом сказано
+    journalFails = true
+    const w = await call('renew', { id: 'A', days: 30, amount: 8000 })
+    assert.ok(w.status === 200 && /не записалась/.test(w.warning), 'молчаливой потери оплаты нет')
+    journalFails = false
 
-  // Ноль чеков не должен давать NaN или деление на ноль.
-  w = window_([{ day: day(-1), revenue: 0, receipts: 0 }])
-  assert.equal(w.avgCheck, 0)
+    // Точка: бессрочную и отозванную не трогаем, деньги — на видимой кассе
+    const p = { point_id: 'P', revoked: false, hidden: false }
+    db = { licenses: [
+      { ...p, id: 'h', customer: 'Скрытая', hidden: true, expires_at: at(1) },
+      { ...p, id: 'a', customer: 'Касса', expires_at: seen },
+      { ...p, id: 'f', customer: 'Бессрочная', expires_at: null },
+      { ...p, id: 'r', customer: 'Отозванная', revoked: true, expires_at: at(200) },
+    ] }
+    const pt = await call('points/renew', { point_id: 'P', days: 30, amount: 16000, seen })
+    assert.strictEqual(pt.status, 200)
+    assert.strictEqual(pt.count, 2)
+    assert.deepStrictEqual([left('h'), left('a'), left('r')], [32, 32, 200], 'срок отозванной никому не достался')
+    assert.strictEqual(db.licenses[2].expires_at, null, 'бессрочная осталась бессрочной')
+    assert.strictEqual(db.licenses[3].revoked, true, 'отозванная не ожила')
+    assert.deepStrictEqual(db.license_renewals.filter(r => r.amount).map(r => [r.license_id, r.amount]), [['a', 16000]], 'сумма — на видимой кассе')
+    assert.ok((await call('points/renew', { point_id: 'P', days: 30, amount: 16000, seen })).already, 'повтор по точке — тот же успех')
+    assert.ok(left('a') === 32 && db.license_renewals.length === 2)
+    db.license_renewals = []
+    await call('points/renew', { point_id: 'P', days: 30, amount: 16000, seen })
+    assert.deepStrictEqual(db.license_renewals.filter(r => r.amount).map(r => [r.license_id, r.amount]), [['a', 16000]], 'и дописывает оплату')
 
-  // Прошлая неделя — окно [-14,-7), без пересечения с текущей: иначе процент
-  // роста считался бы от куска самого себя и всегда выглядел бы приличным.
-  w = window_([
-    { day: day(-13), revenue: 1000, receipts: 1 },
-    { day: day(-7), revenue: 9999, receipts: 1 },
-    { day: day(-1), revenue: 2000, receipts: 1 },
-  ])
-  assert.equal(w.prevRevenue7, 1000, 'день -7 уже в текущей неделе, не в прошлой')
-  assert.equal(w.revenue7, 11999)
+    // Выпуск: повтор без кода компьютера переспрашивает, вторая касса — можно
+    db = { licenses: [] }
+    const one = await call('issue', { customer: 'Кафе', days: 30, price: 8000, paid: true })
+    assert.strictEqual(one.status, 200)
+    assert.strictEqual(db.license_renewals[0].amount, 8000, 'первая оплата записана')
+    const twin = await call('issue', { customer: 'Кафе', days: 30, price: 8000 })
+    assert.ok(twin.status === 409 && twin.code === 'recent' && twin.id === one.id, 'повтор — вопрос с кодом первой')
+    assert.strictEqual((await call('issue', { customer: 'Кафе', days: 30, price: 8000, force: true })).status, 200)
+    assert.strictEqual(db.licenses.length, 2)
+    assert.strictEqual(db.license_renewals.length, 1, 'без «оплата получена» оплаты нет')
 
-  // Пустая история — все нули, ничего не падает.
-  w = window_([])
-  assert.deepEqual([w.revenue7, w.receipts7, w.revenue30, w.avgCheck, w.prevRevenue7], [0, 0, 0, 0, 0])
+    // Заявка: повтор — тот же успех; одобренная решения больше не ждёт
+    db = { licenses: [], activation_requests: [{ machine_id: 'PC-1', shop: 'Лавка', status: 'new', license_id: null }, { machine_id: 'PC-2', shop: 'Кафе', status: 'new', license_id: null }] }
+    const ok1 = await call('requests/approve', { machine_id: 'PC-1', customer: 'Лавка', days: 30, price: 8000 })
+    const ok2 = await call('requests/approve', { machine_id: 'PC-1', customer: 'Лавка', days: 30, price: 8000 })
+    assert.ok(ok2.status === 200 && ok2.id === ok1.id && db.licenses.length === 1, 'вторая лицензия не выходит')
+    const list = await call('requests/list')
+    assert.deepStrictEqual(list.rows.map(r => r.issued || null), [ok1.id, null])
+    assert.strictEqual(list.total, 1)
+    assert.strictEqual((await call('requests/list', { countOnly: true })).total, 1, 'значок и список согласны')
 
-  console.log('свёртки итогов: OK')
+    // Прежняя лицензия этого компьютера истекла — заявка не «одобрена», ей нужно продление
+    db.licenses = [{ id: 'OLD', machine_id: 'PC-2', expires_at: at(-9), revoked: false }]
+    const back = await call('requests/list')
+    assert.ok(back.total === 2 && back.rows[1].lapsed.id === 'OLD' && !back.rows[1].issued)
+
+    // Секундный сбой базы не прячет «Я оплатил»
+    db = { licenses: [{ id: 'A', customer: 'Кафе', expires_at: seen, paid_claim_at: at(0) }], usage_daily: [{ subject: 'A', day: kzDay(0), receipts: 3 }, { subject: 'A', day: kzDay(-6), receipts: 4 }, { subject: 'A', day: kzDay(-7), receipts: 100 }] }
+    blip = 1
+    const cl = await call('clients')
+    assert.strictEqual(cl.status, 200)
+    assert.deepStrictEqual(cl.missingCols, [])
+    assert.ok(cl.licenses[0].paid_claim_at)
+    assert.strictEqual(cl.licenses[0].receipts7, 7, 'неделя — семь дней, а не восемь')
+    assert.ok(!('revenue7' in cl.licenses[0]), 'выручка в панель не уходит')
+  } finally { global.fetch = real }
+  console.log('деньги один раз, точка, первая оплата, заявки: OK')
 }
 
 // ── Отрисовка вкладок ─────────────────────────────────────────────────
@@ -612,6 +704,27 @@ async function testViewsRender() {
     assert.ok(html.includes('tabbar') && html.includes('Товары'),
       `на вкладке «${view}» есть нижняя панель мест`)
   }
+  // Список клиентов: выручки нет, порядок по сроку, просроченные сверху, беда —
+  // словами. Форма лицензии: бессрочных больше не выдаём.
+  const out2 = path.join(__dirname, '.clients-render-test.mjs')
+  await esbuild.build({
+    stdin: { contents: "export { default as Clients } from './Clients.jsx'\nexport { default as LicenseForm } from './LicenseForm.jsx'", resolveDir: path.join(__dirname, 'src', 'views') },
+    bundle: true, format: 'esm', jsx: 'automatic', outfile: out2,
+    external: ['react', 'react/jsx-runtime', 'react-dom'], loader: { '.css': 'empty' },
+  })
+  const { Clients, LicenseForm } = await import(pathToFileURL(out2).href)
+  fs.unlinkSync(out2)
+  const at = (d) => new Date(Date.now() + d * 86400000).toISOString()
+  const li = (id, d, x) => ({ id, subject: id, customer: 'К-' + id, machine_id: 'M', expires_at: d == null ? null : at(d), telemetry: true, revenue7: 777777, last_sale_at: at(0), last_seen_at: at(0), ...x })
+  for (const narrow of [true, false]) {
+    const list = renderToString(React.createElement(Clients, { narrow, filter: 'all', setFilter() {}, ui: { q: '', city: '', sort: null, open: [] }, setUi() {}, cities: [], onOpen() {},
+      data: { points: [], trials: [], licenses: [li('позже', 20), li('бессрочная', null), li('ушла', -60), li('просрочена', -3), li('молчит', 9, { last_sale_at: at(-5.5) }), li('скоро', 1)] } })).replace(/<!-- -->/g, '')
+    assert.ok(!/777|ыручка/.test(list), 'выручки в списке нет')
+    assert.deepStrictEqual([...list.matchAll(/К-([а-я]+)<\/div>/g)].map(m => m[1]), ['просрочена', 'скоро', 'молчит', 'позже', 'бессрочная', 'ушла'], 'по сроку, просроченные сверху, ушедшие в конце')
+    assert.ok(list.includes('продаж нет 5 дн'), 'беда названа словами')
+  }
+  const lf = renderToString(React.createElement(LicenseForm, { verb: 'Выпустить', submit() {} }))
+  assert.ok(!/ессрочн/.test(lf) && lf.includes('30 дн') && lf.includes('1 год') && lf.includes('Другой'), 'бессрочной в форме нет, другой срок — есть')
   console.log('отрисовка вкладок: OK')
 }
 
@@ -689,22 +802,15 @@ async function testHealthRoute() {
     if (u.includes('/functions/v1/status')) {
       return new Response(JSON.stringify({ ok: false, signing_key: 'missing', table_licenses: 'ok', version: '7' }), { status: 200 })
     }
-    // Кассы, сообщившие о беде за неделю. Считать по одному last_sos_at нельзя:
-    // метка не гаснет, и починенный клиент неделю держал бы красную точку.
-    // Здесь одна касса ещё лежит (связи после SOS не было), вторая уже
-    // вылечилась — вышла на связь позже, чем кричала.
-    return new Response(JSON.stringify([
-      { id: 'A', last_sos_at: '2026-08-23T10:00:00Z', last_seen_at: '2026-08-23T09:00:00Z' },
-      { id: 'B', last_sos_at: '2026-08-23T10:00:00Z', last_seen_at: '2026-08-23T11:00:00Z' },
-    ]), { status: 200 })
+    return new Response('[]', { status: 200 })
   }
   const d = await (await call()).json()
   global.fetch = real
   assert.ok(asked[0].includes('/functions/v1/status'), 'спрашиваем функцию лицензий: ' + asked[0])
   assert.strictEqual(d.signing_key, 'missing', 'состояние ключа подписи доезжает до панели')
   assert.strictEqual(d.ok, false)
-  assert.strictEqual(d.sos, 1, 'считаем только НЕвылеченные: у второй кассы связь новее SOS')
-  assert.ok(asked.some(u => u.includes('last_sos_at=gte.')), 'считаем только свежие SOS')
+  // Бейдж «Клиентов» убран (22.12.2026) — лицензии здесь больше не спрашиваем.
+  assert.strictEqual(asked.length, 1, 'один запрос — только функция лицензий')
 
   const real2 = global.fetch
   global.fetch = async () => { throw new Error('нет связи') }
@@ -1835,7 +1941,8 @@ async function testPayInfoRoute() {
 // Сводка: сверху «Требует действия» — только когда в нём что-то есть
 // (оплатили, заявки, касса не работает); дел нет — тонкая строка. Звонков и
 // WhatsApp в сводке нет: сводка — про решения, звонят из карточки.
-// «Платежи»: кто когда платит — группы по сроку, суммы, просрочка до 30 дней
+// «Платежи»: кто когда платит — до конца месяца (сумма плитки «Ожидается»),
+// следующий месяц, а просроченные прошлого месяца — первыми, до 30 дней
 async function testPayments() {
   const esbuild = await import('esbuild')
   const out = path.join(__dirname, '.payments-test.mjs')
@@ -1845,10 +1952,10 @@ async function testPayments() {
     external: ['react', 'react/jsx-runtime', 'react-dom'], loader: { '.css': 'empty' },
   })
   try {
-    const { paymentGroups } = await import(pathToFileURL(out).href + '?t=' + Date.now())
+    const { paymentGroups, monthMoney } = await import(pathToFileURL(out).href + '?t=' + Date.now())
     const now = Date.parse('2026-12-14T10:00:00Z'), day = 86400000
     const at = (d) => new Date(now + d * day).toISOString()
-    const g = paymentGroups([
+    const list = [
       { id: 'a', customer: 'Береке', price: 8000, expires_at: at(3) },
       { id: 'b', customer: 'Айгерим', price: 8000, expires_at: at(5) },
       { id: 'c', customer: 'Самал', price: 10000, expires_at: at(10) },
@@ -1857,11 +1964,17 @@ async function testPayments() {
       { id: 'f', customer: 'Отозвана', price: 8000, expires_at: at(2), revoked: true },
       { id: 'g', customer: 'Бессрочная', price: 8000, expires_at: null },
       { id: 'h', customer: 'Через два месяца', price: 8000, expires_at: at(60) },
-    ], now)
-    assert.deepStrictEqual(g.map(x => x.id), ['overdue', 'week', 'next'], 'группы по сроку, пустые не показываем')
-    assert.deepStrictEqual(g[1].items.map(c => c.id), ['a', 'b'], 'внутри — по дате')
-    assert.strictEqual(g[1].sum, 16000, 'сумма группы')
-    assert.deepStrictEqual(g[0].items.map(c => c.id), ['d'], 'просрочка — только последние 30 дней')
+      { id: 'i', customer: 'Январь', price: 9000, expires_at: at(25) },
+      { id: 'j', customer: 'Просрочена с ноября', price: 7000, expires_at: at(-20) },
+    ]
+    const g = paymentGroups(list, now)
+    assert.deepStrictEqual(g.map(x => x.id), ['overdue', 'month', 'next'], 'группы по календарю')
+    assert.deepStrictEqual(g.map(x => x.title), ['Просрочены с прошлого месяца', 'До конца декабря', 'Январь'])
+    assert.deepStrictEqual(g[1].items.map(c => c.id), ['d', 'a', 'b', 'c'], 'внутри — по дате, просроченные сверху')
+    assert.strictEqual(g[1].sum, monthMoney(list, now).expected, 'сумма группы — та же, что на плитке «Ожидается»')
+    assert.deepStrictEqual(g[0].items.map(c => c.id), ['j'], 'просрочка прошлого месяца — только последние 30 дней')
+    assert.deepStrictEqual(g[2].items.map(c => c.id), ['i'], 'следующий месяц — без того, что дальше')
+    assert.deepStrictEqual(paymentGroups([list[0]], now).map(x => x.id), ['month'], 'пустые группы не показываем')
   } finally { fs.rmSync(out, { force: true }) }
 }
 
@@ -1951,6 +2064,19 @@ async function testSummaryReasons() {
       last_seen_at: new Date().toISOString() }] } }))
   assert.ok(withSos.includes('Сбой ·') && withSos.includes('Сауна «Жар»'), 'лежащая касса — в делах')
   assert.ok(!withSos.includes('Вылечилась'), 'вышедшая на связь после SOS — нет')
+  // Плитки считают то же, что фильтры «Клиентов»: точка — один клиент, истёкшие
+  // (до 30 дней) — в «Истекают».
+  const iso = (d) => new Date(Date.now() + d * 86400000).toISOString()
+  const many = { points: [{ id: 'P', name: 'Нұр' }], trials: [], licenses: [
+    { id: '1', subject: '1', customer: 'Нұр-1', point_id: 'P', expires_at: iso(40) },
+    { id: '2', subject: '2', customer: 'Нұр-2', point_id: 'P', expires_at: iso(40) },
+    { id: '3', subject: '3', customer: 'Арман', expires_at: iso(-4) },
+    { id: '4', subject: '4', customer: 'Ушёл', expires_at: iso(-40) },
+    { id: '5', subject: '5', customer: 'Самал', expires_at: iso(9) }] }
+  const tiles = renderToString(React.createElement(Summary, { onOpen() {}, onFilter() {}, data: many })).replace(/<!-- -->/g, '')
+  const tile = (label) => tiles.match(new RegExp(`>${label}<svg.*?class="cell-n[^"]*">(\\d+)<`))?.[1]
+  assert.strictEqual(tile('Платят'), '2', 'точка с двумя кассами — один клиент')
+  assert.strictEqual(tile('Истекают'), '2', 'истекает и недавно истёкшая; давно ушедшая — нет')
   console.log('сводка: OK')
 }
 
@@ -2193,6 +2319,11 @@ async function testClientCardRender() {
     c, onBack() {}, onChanged() {}, kaspiPhone: '', cities: [], missingCols: ['last_log', 'last_log_at'],
   }))
   assert.ok(html.includes('Назым'), 'карточка отрисовалась')
+  // Выручки клиентов в панели нет (решение владельца): главное — срок и работает ли касса
+  assert.ok(!/ыручка|редний чек|лучший день/.test(html), 'выручки и чеков в карточке нет')
+  assert.ok(html.includes('через 30 дней') && html.includes('связь 9 мин'), 'срок и связь — на месте')
+  const forever = renderToString(React.createElement(ClientCard, { c: { ...c, expires_at: null }, onBack() {}, onChanged() {}, missingCols: [] }))
+  assert.ok(forever.includes('бессрочная'), 'выданная раньше бессрочная показывается')
   // Связь после запроса — значит виновата не касса, и это должно быть сказано.
   assert.ok(html.includes('ПОСЛЕ запроса'), 'сказано, что касса выходила на связь после запроса')
   // Колонок нет — сохранять журнал некуда, и молчать об этом нельзя.
@@ -2266,7 +2397,7 @@ async function testClientCardRender() {
   assert.ok(sheet.includes('Проверьте, что деньги пришли в Kaspi'), 'лист напоминает проверить Kaspi')
   assert.ok(sheet.includes('Деньги пришли — продлить'), 'главная кнопка — «Деньги пришли — продлить»')
   assert.ok(sheet.includes(to), 'срок — от конца текущего: ' + to)
-  assert.ok(/value="8000"/.test(sheet), 'сумма подставлена из цены клиента и редактируется')
+  assert.ok(/value="8\s000"/.test(sheet), 'сумма подставлена из цены клиента и редактируется')
   assert.ok(sheet.includes('30 дн') && sheet.includes('90 дн') && sheet.includes('1 год'), 'срок — чипами')
   fs.unlinkSync(out2)
   console.log('карточка клиента: OK')
@@ -2352,7 +2483,7 @@ async function testPhotoView() {
 }
 
 // Список «Клиенты» по точкам: строка точки собирает кассы, касса без точки
-// и пробные остаются как были, выручка — сумма касс, срок — самый ранний.
+// и пробные остаются как были, срок — самый ранний.
 async function testPointGrouping() {
   const { groupByPoint, searchText } = await import('./src/points.js')
   const day = (shift) => new Date(Date.now() + shift * 86400000).toISOString()
@@ -2367,10 +2498,8 @@ async function testPointGrouping() {
   const p = rows[0]
   assert.strictEqual(p.customer, 'Улжан')
   assert.strictEqual(p.members.length, 2)
-  assert.strictEqual(p.revenue7, 7900000, 'выручка точки — сумма касс')
-  assert.strictEqual(p.avgCheck, 5000, 'средний чек — по сумме выручки и чеков')
   assert.strictEqual(p.last_sale_at, sale1, 'последняя продажа — самая свежая из касс')
-  assert.deepStrictEqual(p.days, [{ day: '2026-12-01', revenue: 150, receipts: 3 }], 'дни складываются')
+  assert.ok(!Object.keys(p).some(k => /revenue|avgCheck|days/.test(k)), 'выручку точки панель не считает — владельцу она не нужна')
   assert.strictEqual(p.contact, '+7 700')
   assert.ok(searchText(p).includes('улжан 2'), 'поиск находит точку по имени кассы')
   // Истекает одна касса — истекает точка. Срок — одна строка: второй вызов
@@ -2528,8 +2657,9 @@ async function testTechcards() {
   assert.strictEqual(d.section, 'Горячее')
   assert.strictEqual(d.out_b, '200-400')
   assert.deepStrictEqual(d.lines.map(l => [l.product, l.b, l.prep]), [['Рис девзира', '60-100', false], ['Тесто', '30-60', true]])
-  assert.strictEqual(mod.lineNote(d.lines[0], r.points), 'обычно 60–100 г · у 4 из 5 кафе')
-  assert.strictEqual(mod.lineNote(d.lines[1], r.points), 'заготовка · обычно 30–60 г · у 2 из 5 кафе · продукт есть у 3')
+  assert.strictEqual(mod.lineNote(d.lines[0], r.points), 'у 4 из 5 кафе')
+  assert.strictEqual(mod.lineNote({ ...d.lines[0], b: '100-200' }, r.points), 'обычно 60–100 г · у 4 из 5 кафе', 'поменяли — видно, сколько было')
+  assert.strictEqual(mod.lineNote(d.lines[1], r.points), 'заготовка · у 2 из 5 кафе · продукт есть у 3')
   const { renderToString } = await import('react-dom/server')
   const React = await import('react')
   globalThis.location = { hash: '#/techcards', href: 'https://x.test/#/techcards' }
@@ -2537,11 +2667,15 @@ async function testTechcards() {
   assert.ok(html.includes('Загрузка'), 'вкладка рисуется до ответа сервера')
   // Карточка: продукт, «обычно 60–100 г · у 4 из 5 кафе», выбор корзины; граммов нет
   const card = renderToString(React.createElement(mod.TechcardCard, { r, tab: 'pending', onDone: () => {} }))
-  assert.ok(card.includes('обычно 60–100 г · у 4 из 5 кафе'), 'под продуктом — корзина и у скольких кафе')
-  assert.ok(card.includes('Сколько примерно, г'), 'корзину можно поправить')
-  assert.match(card, /<option value="60-100" selected="">60–100 г<\/option>/, 'выбрана корзина свода')
-  assert.ok(card.includes('Убрать строку'), 'строку можно убрать')
+  assert.ok(card.includes('у 4 из 5 кафе'), 'под продуктом — у скольких кафе')
+  assert.ok(card.includes('>60–100 г<'), 'справа в строке — корзина свода')
+  assert.ok(!/<select|<input/.test(card), 'полей в карточке нет — правка в листе')
   assert.ok(!/медиан|\b102\b/.test(card), 'граммов и медиан нет')
+  // Лист продукта: корзина свода отмечена, можно выбрать другую и убрать строку
+  const line = renderToString(React.createElement(mod.LineSheet, { l: d.lines[0], note: '', onChange() {}, onClose() {} }))
+  assert.ok(line.includes('Сколько примерно, г'), 'корзину можно поправить')
+  assert.match(line, /aria-checked="true">60–100 г</, 'выбрана корзина свода')
+  assert.ok(line.includes('Убрать строку'), 'строку можно убрать')
   console.log('каталог техкарт: OK')
 }
 
@@ -2735,9 +2869,9 @@ async function testServicesUsage() {
     { id: 'github', title: 'GitHub', plan: 'Free', rows: [
       { key: 'github.storage', label: 'Место под сборки', used: 0.46 * GB, limit: 500 * MB, unit: 'bytes', pct: 94, level: 'red' }] },
   ]
-  assert.deepStrictEqual(mod.alerts(svc).map(a => a.text), ['GitHub: место под сборки — осталось 6%', 'Supabase: облачные копии и фото — осталось 22%'], 'плашка: сначала красное')
-  assert.deepStrictEqual(mod.alerts([{ title: 'X', rows: [{ key: 'k', label: 'Actions', pct: 104, level: 'red' }] }]).map(a => a.text), ['X: actions — лимит исчерпан'])
-  assert.strictEqual(mod.alerts(svc.slice(1, 2)).length, 0, 'всё зелёное — плашки нет')
+  assert.deepStrictEqual(mod.alerts(svc).map(a => `${a.s.title}: ${a.r.label} — ${a.left}`), ['GitHub: Место под сборки — осталось 6%', 'Supabase: Облачные копии и фото — осталось 22%'], 'сначала красное')
+  assert.deepStrictEqual(mod.alerts([{ title: 'X', rows: [{ key: 'k', label: 'Actions', pct: 104, level: 'red' }] }]).map(a => `${a.s.title}: ${a.r.label} — ${a.left}`), ['X: Actions — лимит исчерпан'])
+  assert.strictEqual(mod.alerts(svc.slice(1, 2)).length, 0, 'всё зелёное — разворачивать нечего')
   const t = new Date(2026, 11, 17, 14, 5).getTime()
   assert.strictEqual(mod.updated(new Date(2026, 11, 17, 14, 5).toISOString(), t), 'Обновлено в 14:05')
   assert.strictEqual(mod.updated(new Date(2026, 11, 16, 8, 17).toISOString(), t), 'Обновлено 16.12 в 08:17', 'не сегодня — с датой')
@@ -2747,9 +2881,10 @@ async function testServicesUsage() {
   // сегодняшнее: с фиксированным 17.12 тест падал со следующего дня.
   const nowAt = new Date(); nowAt.setSeconds(0, 0)
   const html = renderToString(React.createElement(mod.ServicesList, { d: { at: nowAt.toISOString(), services: svc }, loading: false, onReload: () => {} })).replace(/<!-- -->/g, '')
-  assert.ok(html.includes('svc-alert') && html.includes('место под сборки — осталось 6%'), 'плашка сверху')
+  assert.ok(html.includes('role="alert"') && html.includes('осталось 6%'), 'кончающееся — развёрнуто, с остатком')
   assert.ok(html.includes('не подключено — добавьте секрет CLOUDFLARE_API_TOKEN'), 'нет секрета — так и пишем')
-  assert.ok(html.includes('svc-row wa') && html.includes('svc-row bad') && html.includes('svc-row ok'), 'три цвета полос')
+  assert.ok(html.includes('bar t-amber') && html.includes('bar t-red') && !html.includes('bar t-green'), 'полосы — только у жёлтого и красного')
+  assert.ok(html.includes('Остальное в порядке'), 'зелёное — под одной строкой')
   assert.ok(html.includes(mod.updated(nowAt.toISOString())) && html.includes('Обновлено в '), 'отметка «Обновлено в чч:мм»')
 
   // services-usage 2026-12-17.2: база Supabase — строка на проект (500 МБ
@@ -2763,7 +2898,7 @@ async function testServicesUsage() {
   const html2 = renderToString(React.createElement(mod.ServicesList, { d: { at: new Date(t).toISOString(), services: perProject }, loading: false, onReload: () => {} })).replace(/<!-- -->/g, '')
   assert.ok(html2.includes('База монитора и доставки') && html2.includes(`460 из 500 МБ`), 'база монитора — своей строкой против 500 МБ')
   assert.ok(html2.includes('База лицензий') && html2.includes(`27 из 500 МБ`), 'база лицензий — своей строкой против 500 МБ')
-  assert.deepStrictEqual(mod.alerts(perProject).map(a => a.text), ['Supabase: база монитора и доставки — осталось 8%'], 'плашка — по строке, у которой потолок')
+  assert.deepStrictEqual(mod.alerts(perProject).map(a => `${a.s.title}: ${a.r.label} — ${a.left}`), ['Supabase: База монитора и доставки — осталось 8%'], 'развёрнута строка, у которой потолок')
   const empty = renderToString(React.createElement(mod.default, {}))
   assert.ok(empty.includes('Сервисы') && empty.includes('Загрузка'), 'блок рисуется до ответа сервера')
   console.log('лимиты сервисов: OK')
@@ -2792,7 +2927,7 @@ try {
     testPushEvents(cloud, 'облако, ' + cloud.dir)
     await testPushCrypto(cloud, 'облако')
   } else console.log('облачная копия push (репозиторий кассы) рядом не найдена — пропуск')
-  testUsageWindows()
+  await testMoneyOnce()
   await testViewsRender()
   await testSummaryReasons()
   await testPayments()

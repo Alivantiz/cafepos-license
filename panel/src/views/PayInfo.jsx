@@ -4,10 +4,10 @@
 // Сохраняет панель (POST) — в mon_settings монитора и в vendor_settings облака
 // лицензий. Кассы новых версий получают реквизиты от облака лицензий (ответ
 // status/trial), старые — без пароля здесь же (GET /api/pay-info).
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import QRCode from 'qrcode'
-import { api, money, fmtDate } from '../api'
-import { toast } from '../ui'
+import { api, money, fmtDate, payInfo } from '../api'
+import { toast, MoneyInput, LoadState } from '../ui'
 
 // Что подставить, пока реквизиты ни разу не сохраняли: ровно то, что сейчас
 // прошито в кассе, плюс QR владельца. Сохранить остаётся одной кнопкой.
@@ -42,29 +42,32 @@ function useQr(text) {
   return src
 }
 
-export default function PayInfo() {
+export default function PayInfo({ dirty }) {
   const [f, setF] = useState(null)          // форма; null — ещё грузится
   const [saved, setSaved] = useState(null)  // что сейчас видят кассы (null — не задано)
   const [loadErr, setLoadErr] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
+  // Чем форма была при загрузке или сохранении; dirty (ref из App) — «есть что терять»
+  const was = useRef(null)
+  if (was.current == null && f) was.current = JSON.stringify(f)
+  useEffect(() => { if (dirty) dirty.current = !!f && JSON.stringify(f) !== was.current })
+  useEffect(() => () => { if (dirty) dirty.current = false }, [dirty])
 
-  useEffect(() => {
-    // no-store: ответ кэшируется на пять минут для касс, а владелец после
-    // сохранения должен видеть своё, а не вчерашнее.
-    fetch('/api/pay-info', { cache: 'no-store' })
-      .then(async r => {
-        const d = await r.json().catch(() => ({}))
-        if (r.status === 404) { setF({ ...DEFAULTS }); return }
-        if (!r.ok) throw new Error(d.error || 'HTTP ' + r.status)
-        setSaved(d)
-        setF({
-          price: d.price, kaspi_qr_url: d.kaspi_qr_url || '', holder: d.holder || '',
-          phone: d.phone, whatsapp: d.whatsapp === d.phone ? '' : d.whatsapp, note: d.note || '',
-        })
+  // Не прочитали сохранённое — формы нет: в ней стояли бы встроенные
+  // реквизиты, и «Сохранить» затёрло бы ими настоящие.
+  const load = () => {
+    setLoadErr('')
+    payInfo().then(d => {
+      if (!d) { setF({ ...DEFAULTS }); return }
+      setSaved(d)
+      setF({
+        price: d.price, kaspi_qr_url: d.kaspi_qr_url || '', holder: d.holder || '',
+        phone: d.phone, whatsapp: d.whatsapp === d.phone ? '' : d.whatsapp, note: d.note || '',
       })
-      .catch(e => { setLoadErr(e.message || 'Сервер не ответил'); setF({ ...DEFAULTS }) })
-  }, [])
+    }).catch(e => setLoadErr(e.message))
+  }
+  useEffect(load, [])
 
   const set = (k) => (e) => { setErr(''); setF(v => ({ ...v, [k]: e.target.value })) }
 
@@ -73,6 +76,7 @@ export default function PayInfo() {
     try {
       const r = await api('pay-info', { ...f, price: Number(f.price) })
       setSaved(r.info)
+      was.current = JSON.stringify(f)
       // Старые кассы уже видят новое, а облако лицензий не приняло — новые
       // кассы останутся на прежних реквизитах, пока не пересохранить.
       if (r.warning) toast.err('Сохранено для старых касс. ' + r.warning)
@@ -80,52 +84,54 @@ export default function PayInfo() {
     } catch (e) { setErr(e.message); toast.err(e.message) } finally { setBusy(false) }
   }
 
-  if (!f) return <div className="empty">Загрузка…</div>
+  if (!f) return <LoadState error={loadErr} onRetry={load} />
 
   const qrUrl = f.kaspi_qr_url.trim()
   const qrOk = !qrUrl || KASPI_RE.test(qrUrl)
 
   return (
     <div className="payinfo">
-      <div className="card payform">
-        {loadErr && <div className="muted2" style={{ color: 'var(--bad)' }}>Не удалось прочитать сохранённое: {loadErr}</div>}
-        <div className="muted2">
-          {saved
-            ? `Кассы показывают реквизиты, сохранённые ${fmtDate(saved.updated_at)}.`
-            : 'Реквизиты ещё не сохранены — кассы показывают встроенные (8 000 ₸, перевод по номеру, без Kaspi QR).'}
+      <div className="payform">
+        <h2 className="sect-h">Цена</h2>
+        <MoneyInput big value={f.price} onChange={v => { setErr(''); setF(x => ({ ...x, price: v })) }} aria-label="Цена" placeholder="цена" />
+
+        <h2 className="sect-h">Kaspi</h2>
+        <div className="card">
+          <label>Ссылка Kaspi QR
+            <input value={f.kaspi_qr_url} onChange={set('kaspi_qr_url')} placeholder="https://qr.kaspi.kz/…"
+              inputMode="url" autoCapitalize="off" spellCheck={false}
+              style={qrOk ? undefined : { borderColor: 'var(--bad)' }} />
+            {!qrOk && <span className="t-red">Нужна ссылка вида https://qr.kaspi.kz/… (Kaspi QR, «Поделиться»)</span>}
+          </label>
+          <label>Получатель
+            <input value={f.holder} onChange={set('holder')} placeholder="как в Kaspi, например «Руслан И.»" />
+          </label>
+          <label>Телефон для перевода
+            <input value={f.phone} onChange={set('phone')} placeholder="+7 706 406 03 03" inputMode="tel" />
+          </label>
         </div>
-        <label>Цена, ₸
-          <input type="number" min="1" step="1" inputMode="numeric" value={f.price} onChange={set('price')} />
-        </label>
-        <label>Ссылка Kaspi QR
-          <input value={f.kaspi_qr_url} onChange={set('kaspi_qr_url')} placeholder="https://qr.kaspi.kz/…"
-            inputMode="url" autoCapitalize="off" spellCheck={false}
-            style={qrOk ? undefined : { borderColor: 'var(--bad)' }} />
-          <span className="muted2">Kaspi → Kaspi QR → Поделиться — ссылка вида https://qr.kaspi.kz/…</span>
-        </label>
-        <label>Получатель
-          <input value={f.holder} onChange={set('holder')} placeholder="как в Kaspi, например «Руслан И.»" />
-        </label>
-        <label>Телефон для перевода
-          <input value={f.phone} onChange={set('phone')} placeholder="+7 706 406 03 03" inputMode="tel" />
-        </label>
-        <label>WhatsApp для чеков
-          <input value={f.whatsapp} onChange={set('whatsapp')} placeholder={'как телефон: ' + prettyPhone(f.phone)} inputMode="tel" />
-        </label>
-        <label>Текст для клиента
-          <textarea rows={2} maxLength={300} value={f.note} onChange={set('note')} placeholder="необязательно" />
-        </label>
-        {err && <div className="card" style={{ borderColor: 'var(--bad)', padding: '8px 12px' }}>{err}</div>}
-        <div className="row">
-          <button className="btn pri" disabled={busy || !qrOk} onClick={save}>
-            {busy ? 'Сохраняю…' : 'Сохранить'}
-          </button>
-          {saved?.updated_at && !busy && !err && <span className="muted2">сохранено {new Date(saved.updated_at).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</span>}
+
+        <h2 className="sect-h">Контакты</h2>
+        <div className="card">
+          <label>WhatsApp для чеков
+            <input value={f.whatsapp} onChange={set('whatsapp')} placeholder={'как телефон: ' + prettyPhone(f.phone)} inputMode="tel" />
+          </label>
+          <label>Текст для клиента
+            <textarea rows={2} maxLength={300} value={f.note} onChange={set('note')} placeholder="необязательно" />
+          </label>
+        </div>
+
+        {err && <div className="plate bad">{err}</div>}
+        <button className="bigbtn" disabled={busy || !qrOk || !Number(f.price)} onClick={save}>
+          {busy ? 'Сохраняю…' : 'Сохранить'}
+        </button>
+        <div className="muted2" style={{ textAlign: 'center' }}>
+          {saved ? `на кассах с ${fmtDate(saved.updated_at)}` : 'ещё не сохраняли — на кассах встроенные реквизиты'}
         </div>
       </div>
 
       <div>
-        <div className="muted2" style={{ marginBottom: 8 }}>Так это увидит клиент на экране активации</div>
+        <h2 className="sect-h">На экране кассы</h2>
         <PayPreview info={{
           price: Number(f.price) || 0,
           kaspi_qr_url: qrOk ? qrUrl || null : null,
@@ -139,7 +145,7 @@ export default function PayInfo() {
   )
 }
 
-/** Тот же порядок, что в кассе: ① оплатить по Kaspi QR, ② прислать чек. */
+/** Тот же порядок, что в кассе: 1. оплатить по Kaspi QR, 2. прислать чек. */
 export function PayPreview({ info }) {
   const kaspiQr = useQr(info.kaspi_qr_url)
   // В кассе в сообщение вписан код компьютера — здесь пример.
@@ -150,11 +156,11 @@ export function PayPreview({ info }) {
     <div className="card paypreview">
       <div className="paysteps">
         <div className="paystep">
-          <b>① Оплатите {money(info.price)}</b>
+          <b>1. Оплатите {money(info.price)}</b>
           {info.kaspi_qr_url ? (
             <>
               <div className="qrtile">{kaspiQr && <img src={kaspiQr} alt="Kaspi QR" />}</div>
-              <div className="muted2">Kaspi → Сканировать QR{info.holder ? ` · получатель ${info.holder}` : ''}</div>
+              <div className="muted2">Kaspi — Сканировать QR{info.holder ? ` · получатель ${info.holder}` : ''}</div>
             </>
           ) : (
             <div className="muted">Переводом на Kaspi по номеру <b>{prettyPhone(info.phone)}</b>
@@ -162,7 +168,7 @@ export function PayPreview({ info }) {
           )}
         </div>
         <div className="paystep">
-          <b>② Отправьте чек</b>
+          <b>2. Отправьте чек</b>
           <div className="qrtile">{waQr && <img src={waQr} alt="QR WhatsApp" />}</div>
           <div className="muted2">WhatsApp {prettyPhone(info.whatsapp)} — код компьютера уже вписан</div>
         </div>

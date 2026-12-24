@@ -639,10 +639,9 @@ export function dupBarcodes(pairs) {
   return new Set([...names].filter(([, n]) => n.size > 1).map(([code]) => code))
 }
 
-// YYYY-MM-DD со сдвигом в днях. Панель и касса считают дни по-разному (у кассы
-// местное время заведения), поэтому окна тут — грубые, «за последние N дней»,
-// а не бухгалтерские периоды.
-export const isoDay = (shift = 0) => new Date(Date.now() + shift * 86400000).toISOString().slice(0, 10)
+/** День по часам Казахстана (UTC+5): касса пишет итоги своим днём, а по UTC
+ *  с полуночи до пяти утра здесь ещё вчера. */
+export const kzDay = (shift = 0) => new Date(Date.now() + 5 * 3600000 + shift * 86400000).toISOString().slice(0, 10)
 
 // Срок точки — самый поздний среди её касс (как в «Продлить точку»):
 // null — у касс нет срока (бессрочные) или касс нет.
@@ -650,25 +649,6 @@ export function pointExpiresAt(lics) {
   const dated = (lics || []).filter(l => l.expires_at)
   if (!dated.length) return null
   return dated.reduce((a, l) => (new Date(l.expires_at) > new Date(a) ? l.expires_at : a), dated[0].expires_at)
-}
-
-// Свёртки по хвосту дней: выручка и чеки за 7 и 30 дней + средний чек.
-// Средний чек считаем от ТРИДЦАТИ дней: недельный слишком прыгает на маленьких
-// заведениях, где пара банкетов переворачивает картину.
-export function window_(days) {
-  const sum = (fromDay) => days.reduce((a, d) => d.day >= fromDay
-    ? { revenue: a.revenue + d.revenue, receipts: a.receipts + d.receipts } : a,
-    { revenue: 0, receipts: 0 })
-  const w7 = sum(isoDay(-7)), w30 = sum(isoDay(-30)), prev = (() => {
-    const from = isoDay(-14), to = isoDay(-7)
-    return days.reduce((a, d) => d.day >= from && d.day < to ? a + d.revenue : a, 0)
-  })()
-  return {
-    revenue7: w7.revenue, receipts7: w7.receipts,
-    revenue30: w30.revenue, receipts30: w30.receipts,
-    prevRevenue7: prev,
-    avgCheck: w30.receipts ? Math.round(w30.revenue / w30.receipts) : 0,
-  }
 }
 
 // ── Push-уведомления вендору ───────────────────────────────────────────
@@ -827,11 +807,63 @@ export async function pushAll(env, db, payload) {
 // и продление — деньги клиента — не должно пропасть из-за пометки. Тогда
 // повторяем без неё.
 async function patchRenewed(db, filter, patch) {
-  const send = (p) => sbFetch(`${db.url}/rest/v1/licenses?${filter}`, {
-    method: 'PATCH', headers: { ...db.headers, Prefer: 'return=minimal' }, body: JSON.stringify(p) })
+  const send = (p) => sbFetch(`${db.url}/rest/v1/licenses?${filter}&select=id`, {
+    method: 'PATCH', headers: { ...db.headers, Prefer: 'return=representation' }, body: JSON.stringify(p) })
   const r = await send({ ...patch, paid_claim_at: null })
   return r.ok ? r : send(patch)
 }
+
+/** Один и тот же момент времени (null — бессрочная), как бы его ни записали. */
+const sameTime = (a, b) => (a ? new Date(a).getTime() : 0) === (b ? new Date(b).getTime() : 0)
+const ruDay = (s) => (s ? new Date(new Date(s).getTime() + 5 * 3600000).toISOString().slice(0, 10).split('-').reverse().join('.') : 'бессрочно')
+
+// Ответ на продление потерялся — нажимают второй раз, и клиент получал 60 дней
+// вместо 30 и две оплаты. Панель присылает срок, который видела (seen): срок уже
+// другой — значит, продление прошло, второе не делаем и называем нынешний.
+const movedOn = (have) => json({ error: `Срок уже изменился: сейчас ${have ? 'до ' + ruDay(have) : 'бессрочно'}. Его продлили с другого устройства`, code: 'moved', expires_at: have }, 409)
+
+/** PATCH с условием ничего не нашёл — кто-то успел раньше (204 — ответ без строк, старый путь). */
+async function patchedNone(r) {
+  if (r.status === 204) return false
+  const rows = await r.json().catch(() => null)
+  return Array.isArray(rows) && rows.length === 0
+}
+
+// Запись об оплате. Срок к этому моменту уже сдвинут, поэтому сбой записи
+// продление не отменяет — но и молчать о нём нельзя: панель писала «записано
+// 8 000 ₸», а в «Получено» денег не было.
+const NOT_WRITTEN = 'Срок продлён, но оплата не записалась — в «Получено» её не будет'
+async function writePayments(db, rows) {
+  try {
+    const r = await sbFetch(`${db.url}/rest/v1/license_renewals`, {
+      method: 'POST', headers: { ...db.headers, Prefer: 'return=minimal' }, body: JSON.stringify(rows) })
+    return r.ok
+  } catch { return false }
+}
+/**
+ * Тот же самый запрос второй раз: нынешний срок — ровно тот, что получился бы
+ * из увиденного. Продление прошло, потерялся только ответ. Второй раз срок не
+ * двигаем, а запись об оплате проверяем: связь могла оборваться между ними, и
+ * тогда дописываем её сейчас. null — срок изменил кто-то другой.
+ */
+async function finishRenew(db, lics, payer, { seen, have, n, amount }) {
+  const target = Math.max(Date.now(), seen ? new Date(seen).getTime() : 0) + n * 86400000
+  if (!have || Math.abs(new Date(have).getTime() - target) > 3600000) return null
+  const ids = lics.map(l => encodeURIComponent('"' + l.id + '"')).join(',')
+  const r = await sbFetch(`${db.url}/rest/v1/license_renewals?license_id=in.(${ids})&to_expires=eq.${encodeURIComponent(have)}&select=amount`, { headers: db.headers })
+  if (!r.ok) return null
+  const old = await r.json()
+  const base = { ok: true, already: true, expires_at: have, count: lics.length, customer: payer.customer, customers: lics.map(l => l.customer) }
+  if (old.length) return { ...base, amount: old.find(x => x.amount)?.amount ?? null }
+  const wrote = await writePayments(db, lics.map(l => ({ license_id: String(l.id), days: n,
+    amount: l === payer ? paidSum(amount) : null, from_expires: seen || null, to_expires: have })))
+  return { ...base, amount: paidSum(amount), ...(wrote ? {} : { warning: NOT_WRITTEN }) }
+}
+const paidSum = (v) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? Math.round(n) : null }
+
+/** Живая лицензия этого компьютера, выпущенная только что: повтор после
+ *  потерянного ответа — не ошибка, а уже сделанное дело. */
+const justIssued = (l) => !!l?.created_at && Date.now() - new Date(l.created_at).getTime() < 10 * 60000
 
 // О чём вообще стоит будить телефон. Всё остальное (каталог, накладные,
 // названия) — работа в очереди, она подождёт до утра.
@@ -1115,12 +1147,10 @@ export default {
       // id, триал — по machine_id), клиентов десятки, дней сотни. Джойн на
       // такой объём в памяти дешевле, чем вьюха, которую потом надо помнить.
       if (pathname === '/api/clients') {
-        // 35 дней, а не 90: панель нигде не показывает окно длиннее тридцати,
-        // а лишние два месяца строк на каждого клиента гонялись из Supabase при
-        // каждом обновлении — это оплаченный трафик за данные, которые никто
-        // не рисует. Запас в пять дней — на разницу часовых поясов и на то,
-        // что «за 30 дней» считается от сегодня.
-        const since = isoDay(-35)
+        // Неделя с сегодняшним днём и только число чеков: по нему видно, что
+        // пробная касса торгует. Выручку панель не показывает (решение владельца
+        // 25.12.2026) — и не скачивает.
+        const since = kzDay(-6)
         const LIC_BASE = 'id,customer,machine_id,expires_at,terminals,revoked,activated_at,last_seen_at,notes,created_at'
         // Колонки, добавленные ALTER-ами позже базовой схемы: на проекте, где
         // SQL ещё не выполнили, запрос с ними падает целиком.
@@ -1144,7 +1174,7 @@ export default {
         let [licR, trialR, dailyR, stateR, renewR] = await Promise.all([
           licenses_(LIC_BASE + ',' + LIC_OPT.join(',')),
           sbFetch(`${db.url}/rest/v1/trials?select=machine_id,started_at,status,business_type,app_version,last_seen_at,created_at&order=last_seen_at.desc`, { headers: db.headers }),
-          sbFetch(`${db.url}/rest/v1/usage_daily?select=subject,day,revenue,receipts&day=gte.${since}&order=day.asc&limit=20000`, { headers: db.headers }),
+          sbFetch(`${db.url}/rest/v1/usage_daily?select=subject,day,receipts&day=gte.${since}&order=day.desc&limit=20000`, { headers: db.headers }),
           sbFetch(`${db.url}/rest/v1/usage_state?select=subject,registers,locations,last_sale_at,updated_at,app_version&limit=5000`, { headers: db.headers }),
           // История продлений здесь же, а не отдельным запросом с карточки:
           // строк мало (одно продление на клиента в месяц), зато сводка может
@@ -1186,8 +1216,11 @@ export default {
         if (!stateR.ok) {
           stateR = await sbFetch(`${db.url}/rest/v1/usage_state?select=subject,registers,locations,last_sale_at,updated_at&limit=5000`, { headers: db.headers })
         }
+        // Нет колонки — это 400. Всё остальное — секундный сбой: на нём отступали
+        // так же, и клиент, нажавший «Я оплатил», пропадал из «Сводки».
+        if (!licR.ok && licR.status !== 400) licR = await licenses_(LIC_BASE + ',' + LIC_OPT.join(','))
         let missingCols = []
-        for (let n = LIC_OPT.length - 1; n >= 0 && !licR.ok; n--) {
+        for (let n = LIC_OPT.length - 1; n >= 0 && licR.status === 400; n--) {
           missingCols = LIC_OPT.slice(n)
           licR = await licenses_(n ? LIC_BASE + ',' + LIC_OPT.slice(0, n).join(',') : LIC_BASE)
         }
@@ -1210,7 +1243,7 @@ export default {
         const byDay = new Map(), byState = new Map()
         for (const d of daily) {
           if (!byDay.has(d.subject)) byDay.set(d.subject, [])
-          byDay.get(d.subject).push({ day: d.day, revenue: Number(d.revenue) || 0, receipts: Number(d.receipts) || 0 })
+          byDay.get(d.subject).push({ day: d.day, receipts: Number(d.receipts) || 0 })
         }
         for (const s of state) byState.set(s.subject, s)
 
@@ -1218,7 +1251,7 @@ export default {
           const days = byDay.get(subject) || []
           const st = byState.get(subject) || null
           return {
-            ...row, subject, kind, days, telemetry: days.length > 0 || !!st,
+            ...row, subject, kind, telemetry: days.length > 0 || !!st,
             registers: st?.registers ?? null,
             locations: st?.locations ?? null,
             last_sale_at: st?.last_sale_at ?? null,
@@ -1228,7 +1261,7 @@ export default {
             // Когда касса последний раз ПРИСЛАЛА итоги. Без этого «продаж нет»
             // не отличить от «касса молчит»: обе выглядят пустой датой продажи.
             usage_at: st?.updated_at ?? null,
-            ...window_(days),
+            receipts7: days.reduce((a, d) => a + d.receipts, 0),
           }
         }
         const licenses = (await licR.json()).map(r =>
@@ -1250,7 +1283,7 @@ export default {
       }
 
       if (pathname === '/api/renew') {
-        const { id, days, amount } = await request.json()
+        const { id, days, amount, seen } = await request.json()
         const n = Number(days)
         if (!id || !Number.isFinite(n) || n <= 0) return json({ error: 'Нужны id и положительное число дней' }, 400)
 
@@ -1261,32 +1294,35 @@ export default {
 
         // Та же логика, что в license-renew.mjs: продлеваем от сегодня или от
         // текущего срока — что позже; заодно снимаем revoked (оплатил = вернули).
+        const have = rows[0].expires_at || null
+        if (seen !== undefined && !sameTime(seen, have)) {
+          const me = { id, customer: rows[0].customer }
+          const done = await finishRenew(db, [me], me, { seen, have, n, amount })
+          return done ? json(done) : movedOn(have)
+        }
         const now = new Date()
         const cur = rows[0].expires_at ? new Date(rows[0].expires_at) : null
         const base = cur && cur > now ? cur : now
         const newExpires = new Date(base.getTime() + n * 86400000).toISOString()
 
-        const patch = await patchRenewed(db, `id=eq.${encodeURIComponent(id)}`, { expires_at: newExpires, revoked: false })
+        // Условие на прежний срок — от двух «Продлить» с двух устройств разом
+        const patch = await patchRenewed(db, `id=eq.${encodeURIComponent(id)}&expires_at=${have ? 'eq.' + encodeURIComponent(have) : 'is.null'}`,
+          { expires_at: newExpires, revoked: false })
         if (!patch.ok) return json({ error: `Supabase: ${patch.status} ${await patch.text()}` }, 502)
+        if (await patchedNone(patch)) return movedOn(newExpires)
 
         // История продлений: раньше от платежа не оставалось ничего, кроме
         // сдвинутой даты. На вопрос «сколько он уже заплатил и как давно с
         // нами» ответить было нечем — а это первое, что смотрят перед скидкой
         // или перед тем, как отпускать клиента.
         //
-        // Запись — не критичная часть продления: если таблицы ещё нет, подписка
-        // всё равно продлена, и валить операцию из-за журнала нельзя.
-        const paid = Number(amount)
-        await sbFetch(`${db.url}/rest/v1/license_renewals`, {
-          method: 'POST',
-          headers: { ...db.headers, Prefer: 'return=minimal' },
-          body: JSON.stringify({
-            license_id: String(id), days: n,
-            amount: Number.isFinite(paid) && paid > 0 ? Math.round(paid) : null,
-            from_expires: rows[0].expires_at || null, to_expires: newExpires,
-          })
-        }).catch(() => {})
-        return json({ ok: true, customer: rows[0].customer, expires_at: newExpires })
+        // Запись не отменяет продление: не удалась — срок сдвинут, а панель
+        // говорит об этом словами.
+        const wrote = await writePayments(db, [{
+          license_id: String(id), days: n, amount: paidSum(amount),
+          from_expires: have, to_expires: newExpires,
+        }])
+        return json({ ok: true, customer: rows[0].customer, expires_at: newExpires, ...(wrote ? {} : { warning: NOT_WRITTEN }) })
       }
 
 
@@ -1321,7 +1357,7 @@ export default {
         if (point_id) {
           const [mineR, othersR] = await Promise.all([
             sbFetch(`${db.url}/rest/v1/licenses?id=eq.${encodeURIComponent(license_id)}&select=id,expires_at`, { headers: db.headers }),
-            sbFetch(`${db.url}/rest/v1/licenses?point_id=eq.${encodeURIComponent(point_id)}&id=neq.${encodeURIComponent(license_id)}&select=expires_at`, { headers: db.headers }),
+            sbFetch(`${db.url}/rest/v1/licenses?point_id=eq.${encodeURIComponent(point_id)}&id=neq.${encodeURIComponent(license_id)}&revoked=not.is.true&select=expires_at`, { headers: db.headers }),
           ])
           if (!mineR.ok || !othersR.ok) return json({ error: `Supabase: ${mineR.status}/${othersR.status}` }, 502)
           const mine = (await mineR.json())[0]
@@ -1348,32 +1384,42 @@ export default {
       }
 
       if (pathname === '/api/points/renew') {
-        const { point_id, days, amount } = await request.json()
+        const { point_id, days, amount, seen } = await request.json()
         const n = Number(days)
         if (!point_id || !Number.isFinite(n) || n <= 0) return json({ error: 'Нужны точка и положительное число дней' }, 400)
-        const getRes = await sbFetch(`${db.url}/rest/v1/licenses?point_id=eq.${encodeURIComponent(point_id)}&select=id,customer,expires_at&order=created_at.asc`, { headers: db.headers })
+        const members = (cols) => sbFetch(`${db.url}/rest/v1/licenses?point_id=eq.${encodeURIComponent(point_id)}&select=${cols}&order=created_at.asc`, { headers: db.headers })
+        let getRes = await members('id,customer,expires_at,revoked,hidden')
+        if (getRes.status === 400) getRes = await members('id,customer,expires_at,revoked')   // колонки hidden ещё нет
         if (!getRes.ok) return json({ error: `Supabase: ${getRes.status}` }, 502)
-        const lics = await getRes.json()
-        if (!lics.length) return json({ error: 'В точке нет касс' }, 404)
+        const all = await getRes.json()
+        if (!all.length) return json({ error: 'В точке нет касс' }, 404)
+        // Бессрочную и отозванную не трогаем: первая становилась срочной, вторая
+        // оживала сама и раздавала остальным свой срок
+        const lics = all.filter(l => !l.revoked && l.expires_at)
+        if (!lics.length) return json({ error: 'В точке нет касс со сроком — продлевать нечего' }, 400)
         // От самой поздней даты точки (или от сегодня): кассы выравниваются,
         // и ни одна не теряет уже оплаченные дни
         const now = Date.now()
-        const latest = Math.max(now, ...lics.map(l => l.expires_at ? new Date(l.expires_at).getTime() : 0))
-        const newExpires = new Date(latest + n * 86400000).toISOString()
-        const patch = await patchRenewed(db, `point_id=eq.${encodeURIComponent(point_id)}`, { expires_at: newExpires, revoked: false })
+        const have = pointExpiresAt(lics)
+        // Платит видимая касса: скрытую «Сводка» не считает, и деньги пропадали
+        const payer = lics.find(l => !l.hidden) || lics[0]
+        if (seen !== undefined && !sameTime(seen, have)) {
+          const done = await finishRenew(db, lics, payer, { seen, have, n, amount })
+          return done ? json(done) : movedOn(have)
+        }
+        const newExpires = new Date(Math.max(now, new Date(have).getTime()) + n * 86400000).toISOString()
+        const patch = await patchRenewed(db, `point_id=eq.${encodeURIComponent(point_id)}&revoked=not.is.true&expires_at=lt.${encodeURIComponent(newExpires)}`,
+          { expires_at: newExpires })
         if (!patch.ok) return json({ error: `Supabase: ${patch.status} ${await patch.text()}` }, 502)
-        // История — у каждой кассы, а сумма один раз (на первой): иначе
-        // «получено за 30 дней» в сводке посчитало бы оплату точки дважды
-        const paid = Number(amount)
-        await sbFetch(`${db.url}/rest/v1/license_renewals`, {
-          method: 'POST', headers: { ...db.headers, Prefer: 'return=minimal' },
-          body: JSON.stringify(lics.map((l, i) => ({
-            license_id: String(l.id), days: Math.max(1, Math.ceil((new Date(newExpires).getTime() - Math.max(now, l.expires_at ? new Date(l.expires_at).getTime() : 0)) / 86400000)),
-            amount: i === 0 && Number.isFinite(paid) && paid > 0 ? Math.round(paid) : null,
-            from_expires: l.expires_at || null, to_expires: newExpires,
-          }))),
-        }).catch(() => {})
-        return json({ ok: true, expires_at: newExpires, count: lics.length, customers: lics.map(l => l.customer) })
+        if (await patchedNone(patch)) return movedOn(newExpires)
+        // История — у каждой кассы, а сумма один раз: иначе «Получено»
+        // посчитало бы оплату точки дважды
+        const wrote = await writePayments(db, lics.map(l => ({
+          license_id: String(l.id), days: Math.max(1, Math.ceil((new Date(newExpires).getTime() - Math.max(now, new Date(l.expires_at).getTime())) / 86400000)),
+          amount: l === payer ? paidSum(amount) : null,
+          from_expires: l.expires_at, to_expires: newExpires,
+        })))
+        return json({ ok: true, expires_at: newExpires, count: lics.length, customers: lics.map(l => l.customer), ...(wrote ? {} : { warning: NOT_WRITTEN }) })
       }
 
       // --- Код сброса PIN администратора -------------------------------------
@@ -1501,7 +1547,7 @@ export default {
       if (pathname === '/api/issue') {
         // Новая лицензия под активацию по коду: строка в таблице, id = код
         // активации (его вводят на кассе; .lic подписывает функция activate).
-        const { customer, days, terminals, notes, contact, price, machine_id } = await request.json()
+        const { customer, days, terminals, notes, contact, price, machine_id, paid, force } = await request.json()
         if (!customer || !String(customer).trim()) return json({ error: 'Укажите клиента' }, 400)
         const n = Number(days)
         const body = {
@@ -1525,11 +1571,20 @@ export default {
         // заявки: вторая живая лицензия на ту же машину сломала бы claim.
         const mid = String(machine_id || '').trim().toUpperCase()
         if (mid) {
-          const dup = await sbFetch(`${db.url}/rest/v1/licenses?machine_id=eq.${encodeURIComponent(mid)}&select=id,revoked`, { headers: db.headers })
+          const dup = await sbFetch(`${db.url}/rest/v1/licenses?machine_id=eq.${encodeURIComponent(mid)}&select=id,revoked,expires_at,created_at`, { headers: db.headers })
           if (!dup.ok) return json({ error: `Supabase: ${dup.status} ${await dup.text()}` }, 502)
           const live = (await dup.json()).filter(l => l.revoked !== true)
+          if (justIssued(live[0])) return json({ ok: true, already: true, id: live[0].id, expires_at: live[0].expires_at })
           if (live.length) return json({ error: `На этот компьютер уже выпущена лицензия ${live[0].id}` }, 409)
           body.machine_id = mid
+        } else if (!force) {
+          // Ответ потерялся, нажали ещё раз — выходили две лицензии. Но две
+          // кассы одному магазину подряд — обычное дело, поэтому не запрет, а
+          // вопрос: панель переспросит и пришлёт force.
+          const since = encodeURIComponent(new Date(Date.now() - 10 * 60000).toISOString())
+          const twin = await sbFetch(`${db.url}/rest/v1/licenses?customer=eq.${encodeURIComponent(body.customer)}&created_at=gte.${since}&select=id&limit=1`, { headers: db.headers })
+          const [t] = twin.ok ? await twin.json() : []
+          if (t) return json({ error: `Лицензия для «${body.customer}» уже выпущена только что: ${t.id}`, code: 'recent', id: t.id }, 409)
         }
         const insert = (b) => sbFetch(`${db.url}/rest/v1/licenses`, {
           method: 'POST',
@@ -1542,7 +1597,10 @@ export default {
         if (!ins.ok && Object.keys(extra).length) ins = await insert(body)
         if (!ins.ok) return json({ error: await sqlHint(ins, ['contact', 'price']) }, 502)
         const [row] = await ins.json()
-        return json({ ok: true, id: row.id, expires_at: row.expires_at })
+        // Первая оплата — такая же, как продление: без записи её не было в «Получено»
+        const wrote = !paid || !paidSum(price) || await writePayments(db, [{
+          license_id: String(row.id), days: Number(days) || null, amount: paidSum(price), from_expires: null, to_expires: row.expires_at }])
+        return json({ ok: true, id: row.id, expires_at: row.expires_at, ...(wrote ? {} : { warning: 'Лицензия выпущена, но оплата не записалась — в «Получено» её не будет' }) })
       }
 
       if (pathname === '/api/revoke') {
@@ -1630,36 +1688,11 @@ export default {
           const r = await sbFetch(LIC_FN_URL, { headers: { accept: 'application/json' } })
           if (!r.ok) return json({ ok: false, error: `функция лицензий: ${r.status}` })
           const d = await r.json()
-          // Заодно считаем кассы, которые сами сообщили о беде за последнюю
-          // неделю. Один дешёвый запрос на оба сигнала: бейдж в меню зовёт
-          // владельца, а не ждёт, пока он откроет нужную карточку.
-          // Кассы, которые сообщили о беде и ЕЩЁ НЕ вылечились. Считать по одному
-          // last_sos_at нельзя: метка не гаснет, и починенный клиент неделю
-          // держал бы красную точку. Приученный к вечно красному бейджу вендор
-          // перестаёт его читать — это хуже, чем его отсутствие.
-          //
-          // Признак выздоровления — «связь» новее SOS. last_seen_at ставит
-          // только ЗДОРОВЫЙ звонок кассы (у сломанной нет id лицензии, и
-          // функция выходит раньше этой отметки), так что сравнение честное.
-          const countUnresolvedSos = async (days) => {
-            try {
-              const since = new Date(Date.now() - days * 86400000).toISOString()
-              const r2 = await sbFetch(
-                `${db.url}/rest/v1/licenses?select=id,last_sos_at,last_seen_at&last_sos_at=gte.${since}&limit=500`,
-                { headers: db.headers })
-              if (!r2.ok) return 0
-              const rows = await r2.json()
-              return rows.filter(x => !x.last_seen_at
-                || new Date(x.last_seen_at) < new Date(x.last_sos_at)).length
-            } catch { return 0 }   // колонок ещё нет — просто ноль
-          }
-          const sos = await countUnresolvedSos(7)
           return json({
             ok: !!d?.ok,
             signing_key: d?.signing_key ?? null,
             table_licenses: d?.table_licenses ?? null,
             version: d?.version ?? null,
-            sos,
           })
         } catch (e) {
           return json({ ok: false, error: `функция лицензий не ответила: ${String(e).slice(0, 120)}` })
@@ -1858,13 +1891,30 @@ export default {
           // лицензии и не отклонённая, ровно тот же отбор, что в списке.
           const { countOnly } = await request.json().catch(() => ({}))
           const qs = countOnly
-            ? 'select=machine_id&status=neq.rejected&license_id=is.null&limit=1'
+            ? 'select=machine_id&status=neq.rejected&license_id=is.null&limit=200'
             : 'select=machine_id,shop,contact,business_type,app_version,status,license_id,created_at,updated_at,decided_at&order=created_at.desc&limit=200'
-          const r = await sbFetch(`${db.url}/rest/v1/activation_requests?${qs}`,
-            { headers: countOnly ? { ...db.headers, Prefer: 'count=exact' } : db.headers })
+          const r = await sbFetch(`${db.url}/rest/v1/activation_requests?${qs}`, { headers: db.headers })
           if (!r.ok) return json({ error: `Supabase: ${r.status} ${await r.text()}` }, 502)
-          const total = Number((r.headers.get('content-range') || '').split('/')[1])
-          return json({ rows: await r.json(), total: Number.isFinite(total) ? total : null })
+          const rows = await r.json()
+          // Одобрена, но касса за лицензией ещё не пришла: решения она больше не
+          // ждёт. Без этого «Одобрить» висела дальше, и второе нажатие отвечало
+          // «уже выпущена лицензия».
+          const open = countOnly ? rows : rows.filter(x => x.status !== 'rejected' && !x.license_id)
+          const mids = [...new Set(open.map(x => String(x.machine_id || '').trim().toUpperCase()).filter(Boolean))]
+          if (mids.length) {
+            const l = await sbFetch(`${db.url}/rest/v1/licenses?machine_id=in.(${mids.map(m => encodeURIComponent('"' + m.replace(/["\\]/g, '') + '"')).join(',')})&revoked=not.is.true&select=id,machine_id,expires_at`, { headers: db.headers })
+            const has = l.ok ? await l.json() : []
+            for (const x of open) {
+              const mine = has.filter(y => String(y.machine_id).toUpperCase() === String(x.machine_id || '').trim().toUpperCase())
+              const good = mine.find(y => !y.expires_at || new Date(y.expires_at) > new Date())
+              // Срок старой лицензии вышел: касса её не получит, новую на этот
+              // компьютер не выпустить — такой заявке нужно продление
+              if (good) x.issued = good.id
+              else if (mine.length) x.lapsed = { id: mine[0].id, expires_at: mine[0].expires_at }
+            }
+          }
+          const total = open.filter(x => !x.issued).length
+          return json({ rows: countOnly ? [] : rows, total })
         }
 
         // Одобрение = строка в licenses с этим machine_id: отдельного
@@ -1873,16 +1923,17 @@ export default {
         // Иначе «одобрено» появлялось бы сразу и скрывало случай «одобрили, а
         // касса так и не пришла».
         if (pathname === '/api/requests/approve') {
-          const { machine_id, customer, days, terminals, price, contact, notes } = await request.json()
+          const { machine_id, customer, days, terminals, price, contact, notes, paid } = await request.json()
           const mid = String(machine_id || '').trim().toUpperCase()
           if (!mid) return json({ error: 'Нужен код компьютера' }, 400)
           if (!String(customer || '').trim()) return json({ error: 'Укажите клиента' }, 400)
 
           // Повторное одобрение завело бы вторую лицензию на ту же машину:
           // claim берёт самую свежую, а старая осталась бы висеть в списке.
-          const dup = await sbFetch(`${db.url}/rest/v1/licenses?machine_id=eq.${encodeURIComponent(mid)}&select=id,revoked`, { headers: db.headers })
+          const dup = await sbFetch(`${db.url}/rest/v1/licenses?machine_id=eq.${encodeURIComponent(mid)}&select=id,revoked,expires_at,created_at`, { headers: db.headers })
           if (!dup.ok) return json({ error: `Supabase: ${dup.status} ${await dup.text()}` }, 502)
           const live = (await dup.json()).filter(l => l.revoked !== true)
+          if (justIssued(live[0])) return json({ ok: true, already: true, id: live[0].id, expires_at: live[0].expires_at })
           if (live.length) return json({ error: `На этот компьютер уже выпущена лицензия ${live[0].id}` }, 409)
 
           const n = Number(days)
@@ -1911,7 +1962,10 @@ export default {
           if (!ins.ok && Object.keys(extra).length) ins = await insert(body)
           if (!ins.ok) return json({ error: await sqlHint(ins, ['contact', 'price']) }, 502)
           const [row] = await ins.json()
-          return json({ ok: true, id: row.id, expires_at: row.expires_at })
+          // Первая оплата — такая же, как продление: без записи её не было в «Получено»
+          const wrote = !paid || !paidSum(price) || await writePayments(db, [{
+            license_id: String(row.id), days: Number(days) || null, amount: paidSum(price), from_expires: null, to_expires: row.expires_at }])
+          return json({ ok: true, id: row.id, expires_at: row.expires_at, ...(wrote ? {} : { warning: 'Лицензия выпущена, но оплата не записалась — в «Получено» её не будет' }) })
         }
 
         if (pathname === '/api/requests/reject') {

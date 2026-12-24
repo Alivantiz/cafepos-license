@@ -39,7 +39,8 @@ export default function TabBar({ tabs, active, onPick }) {
           onClick={() => onPick(t.id)} aria-label={t.badge > 0 ? `${t.label}, ${t.badge}` : t.label}>
           <span className="tab-ico">
             {ICONS[t.id]}
-            {/* «99+», а не «99»: в боковом меню то же место показывает 3718, и
+            {/* Красный — только срочное (клиент ждёт); очередь товаров — серым.
+                «99+», а не «99»: в боковом меню то же место показывает 3718, и
                 телефон с компьютером говорили разное. aria-label кнопки
                 перекрывает содержимое — поэтому число продублировано в нём. */}
             {t.badge > 0 && <i className={'dot' + (t.urgent ? ' urgent' : '')} aria-hidden="true">{t.badge > 99 ? '99+' : t.badge}</i>}
