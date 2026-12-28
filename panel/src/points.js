@@ -42,6 +42,7 @@ export function pointRow(point, members) {
     last_sale_at: lastSale,
     last_seen_at: lastSeen,
     registers: members.length,
+    updates_off: members.some(m => m.updates_off),
   }
 }
 

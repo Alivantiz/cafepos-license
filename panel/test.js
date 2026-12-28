@@ -89,6 +89,24 @@ async function testServerRoutes() {
 
   const noQuery = await authed('/api/catalog/similar', {})
   assert.strictEqual(noQuery.status, 400, 'similar without query text should 400')
+  // Дубль — по самому коду: под чужим именем похожих нет, а код уже на кассах
+  {
+    const real = global.fetch, seen = []
+    let same = [{ barcode: '487', name: 'Соль' }]
+    global.fetch = async (url) => {
+      seen.push(String(url))
+      return new Response(JSON.stringify(String(url).includes('rpc/') ? [{ barcode: '111', name: 'Кислота', score: 1, match_kind: 'fuzzy' }, { barcode: '487', name: 'Соль', score: 0.4, match_kind: 'fuzzy' }] : same), { status: 200 })
+    }
+    try {
+      const d = await (await authed('/api/catalog/similar', { q: 'кислота', barcode: '487' })).json()
+      assert.deepStrictEqual(d.rows.map(x => [x.barcode, x.match_kind]), [['487', 'code'], ['111', 'fuzzy']], 'тот же код — первым и один раз')
+      assert.ok(seen.some(u => u.includes('barcode=eq.487') && u.includes('status=eq.approved')), 'сама карточка из очереди дублем не считается')
+      same = []
+      assert.strictEqual((await (await authed('/api/catalog/similar', { q: 'кислота', barcode: '999' })).json()).rows.length, 2)
+      same = [{ barcode: '487', name: 'Соль' }]
+      assert.deepStrictEqual((await (await authed('/api/catalog/similar', { barcode: '487' })).json()).rows.map(x => x.match_kind), ['code'], 'карточку без имени по коду тоже проверяем')
+    } finally { global.fetch = real }
+  }
 
   // Одобрение заявки создаёт лицензию — обе проверки обязаны отсекать запрос
   // ДО обращения к базе, иначе тест полез бы в сеть.
@@ -2164,6 +2182,32 @@ async function testCmdRoute() {
   global.fetch = real
   assert.strictEqual(patched.cmd, null, 'отмена чистит слово')
   assert.strictEqual(patched.cmd_requested_at, null, 'и метку')
+  // «Обновления»: одна касса — по id, касса точки — вся точка разом
+  const upd = (body) => worker.fetch(new Request('https://x.test/api/updates/set', {
+    method: 'POST', headers: { 'x-panel-key': 'secret' }, body: JSON.stringify(body),
+  }), { PANEL_PASSWORD: 'secret', SUPABASE_URL: 'https://db.test', SUPABASE_SERVICE_ROLE_KEY: 'k' })
+  assert.strictEqual((await upd({ id: 'L1' })).status, 400, 'без on — 400, а не «выключить»')
+  let point = null, where = null, bad = false
+  global.fetch = async (url, init) => {
+    if (init?.method === 'PATCH') {
+      where = String(url).split('?')[1]; patched = JSON.parse(init.body)
+      return bad ? new Response(`{"code":"PGRST204","message":"Could not find the 'updates_off' column"}`, { status: 400 }) : new Response(null, { status: 204 })
+    }
+    return new Response(JSON.stringify(String(url).includes('id=eq.L1') ? [{ id: 'L1', point_id: point }] : []), { status: 200 })
+  }
+  try {
+    assert.strictEqual((await upd({ id: 'L1', on: false })).status, 200)
+    assert.deepStrictEqual([where, patched], ['id=eq.L1', { updates_off: true }])
+    point = 'P1'
+    await upd({ id: 'L1', on: true })
+    assert.deepStrictEqual([where, patched], ['point_id=eq.P1', { updates_off: false }], 'вся точка')
+    where = null
+    assert.strictEqual((await upd({ id: 'НЕТ', on: false })).status, 404)
+    assert.strictEqual(where, null, 'чужого не тронули')
+    bad = true
+    const r = await upd({ id: 'L1', on: false })
+    assert.strictEqual(r.status, 502); assert.ok((await r.json()).error.includes('updates_off'), 'называет колонку')
+  } finally { global.fetch = real }
   console.log('команды кассе: OK')
 }
 

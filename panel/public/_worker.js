@@ -1168,7 +1168,9 @@ export default {
           // Лимит мобильных устройств точки (24.11.2026)
           'phones',
           // «Я оплатил» с кассы (14.12.2026) — самая новая, поэтому последняя
-          'paid_claim_at']
+          'paid_claim_at',
+          // «Обновления» (25.12.2026)
+          'updates_off']
         const licenses_ = (cols) => sbFetch(
           `${db.url}/rest/v1/licenses?select=${cols}&order=created_at.desc`, { headers: db.headers })
         let [licR, trialR, dailyR, stateR, renewR] = await Promise.all([
@@ -1788,6 +1790,23 @@ export default {
             : { cmd, cmd_requested_at: new Date().toISOString() }),
         })
         if (!r.ok) return json({ error: await sqlHint(r, ['cmd', 'cmd_requested_at']) }, 502)
+        return json({ ok: true })
+      }
+
+      // «Обновления»: выключено — касса остаётся на своей версии. Одно решение на
+      // всю точку: её кассы обмениваются данными, и на разных версиях спорят.
+      if (pathname === '/api/updates/set') {
+        const { id, on } = await request.json()
+        if (!id || typeof on !== 'boolean') return json({ error: 'Нужны id лицензии и on' }, 400)
+        const own = await sbFetch(`${db.url}/rest/v1/licenses?id=eq.${encodeURIComponent(id)}&select=id,point_id`, { headers: db.headers })
+        if (!own.ok) return json({ error: await sqlHint(own, ['point_id']) }, 502)
+        const lic = (await own.json())[0]
+        if (!lic) return json({ error: 'Лицензия не найдена' }, 404)
+        const where = lic.point_id ? `point_id=eq.${encodeURIComponent(lic.point_id)}` : `id=eq.${encodeURIComponent(id)}`
+        const r = await sbFetch(`${db.url}/rest/v1/licenses?${where}`, {
+          method: 'PATCH', headers: { ...db.headers, Prefer: 'return=minimal' }, body: JSON.stringify({ updates_off: !on }),
+        })
+        if (!r.ok) return json({ error: await sqlHint(r, ['updates_off']) }, 502)
         return json({ ok: true })
       }
 
@@ -2530,16 +2549,23 @@ export default {
           // Подсказка «похожие карточки» при модерации: SQL-функция
           // mon_match_product (sql/mon_matching.sql) — сперва выученный алиас,
           // иначе топ похожих названий по триграммам.
-          const { q, limit } = await request.json()
+          // Тот же штрихкод ищем отдельно: по названию он всплывал, только если
+          // и имена похожи, а под чужим именем дубль проходил незамеченным.
+          const { q, limit, barcode } = await request.json()
           const term = String(q || '').trim()
-          if (!term) return json({ error: 'Нужен текст для поиска' }, 400)
+          const code = String(barcode || '').trim()
+          if (!term && !code) return json({ error: 'Нужен текст для поиска' }, 400)
+          const same = code ? await sbFetch(`${db2.url}/rest/v1/mon_barcodes?barcode=eq.${encodeURIComponent(code)}&status=eq.approved&select=barcode,name&limit=1`, { headers: db2.headers }) : null
+          if (same && !same.ok) return json({ error: `Supabase: ${same.status} ${await same.text()}` }, 502)
+          const dup = same ? (await same.json()).map(x => ({ ...x, match_kind: 'code', score: 1 })) : []
+          if (!term) return json({ rows: dup })   // без названия — только код
           const r = await sbFetch(`${db2.url}/rest/v1/rpc/mon_match_product`, {
             method: 'POST',
             headers: db2.headers,
             body: JSON.stringify({ q: term, max_results: Math.max(1, Math.min(10, Number(limit) || 5)) })
           })
           if (!r.ok) return json({ error: `Supabase: ${r.status} ${await r.text()}` }, 502)
-          return json({ rows: await r.json() })
+          return json({ rows: [...dup, ...(await r.json()).filter(x => !dup.length || x.barcode !== code)] })
         }
 
         if (pathname === '/api/catalog/upsert') {

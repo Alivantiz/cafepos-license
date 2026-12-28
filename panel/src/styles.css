@@ -838,6 +838,8 @@ details.fold > .fold-body { padding: 0 16px 16px; display: flex; flex-direction:
 .simrow { display: flex; align-items: baseline; gap: 8px; }
 .simrow + .simrow { margin-top: 6px; }
 .simrow > svg { width: 17px; height: 17px; align-self: center; }
+.simrow.two { display: block; }
+.simrow.two > span { display: block; }
 .simrow > .nm { color: var(--label); min-width: 0; }
 table.dense tr.simtr td { border-top: 0; padding-top: 0; }
 .lr.btns .done-btn { margin-left: auto; width: 102px; padding: 0; }

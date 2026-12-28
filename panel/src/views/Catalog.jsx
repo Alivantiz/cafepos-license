@@ -193,7 +193,7 @@ export default function Catalog({ mode, narrow, onCounts, onReviewCount, onReloa
     simFly.current.add(k)
     setSimilar(s => ({ ...s, [k]: { loading: true } }))
     try {
-      const d = await api('catalog/similar', { q: r.name }, { read: true })
+      const d = await api('catalog/similar', { q: r.name, barcode: r.barcode }, { read: true })
       setSimilar(s => ({ ...s, [k]: { rows: d.rows || [] } }))
     } catch (e) { setSimilar(s => ({ ...s, [k]: { rows: [], error: e.message } })) }
     finally { simFly.current.delete(k) }
@@ -213,7 +213,7 @@ export default function Catalog({ mode, narrow, onCounts, onReviewCount, onReloa
     document.querySelectorAll('[data-k]').forEach(el => io.observe(el))
     return () => io.disconnect()
   }, [mode, searching, view, narrow])
-  const nextSim = view.find(r => r.name && !similar[key(r)] && onScreen.includes(key(r)))
+  const nextSim = view.find(r => !similar[key(r)] && onScreen.includes(key(r)))
   const simBusy = Object.values(similar).some(x => x.loading)
   useEffect(() => {
     if (!nextSim || simBusy) return
@@ -224,7 +224,7 @@ export default function Catalog({ mode, narrow, onCounts, onReviewCount, onReloa
   const focused = narrow ? view.find(r => key(r) === open) : view[cur]
   const focusKey = focused && key(focused)
   useEffect(() => {
-    if (focused?.name && !similar[focusKey]?.rows?.length && (!similar[focusKey] || similar[focusKey].error)) loadSimilar(focused)
+    if (focused && !similar[focusKey]?.rows?.length && (!similar[focusKey] || similar[focusKey].error)) loadSimilar(focused)
   }, [focusKey, loadSimilar])
 
   // Вернуть карточку туда, откуда её только что убрали. Одобрение снимается
@@ -895,17 +895,19 @@ export default function Catalog({ mode, narrow, onCounts, onReviewCount, onReloa
   )
 }
 
-// Чем подозрительна карточка — словом в плашке под названием: похожая уже
-// есть в каталоге, тот же штрихкод, внутренний код «2…».
+// Насколько совпало НАЗВАНИЕ. «похожа 100%» владелец прочёл как «это тот же
+// товар», хотя штрихкод другой (26.12.2026) — говорим, что сравнивали имя.
+const nameMatch = (s) => s.match_kind === 'alias' ? 'имя из накладных'
+  : (s.score || 0) >= 0.995 ? 'имя то же' : `имя похоже ${Math.round((s.score || 0) * 100)}%`
+
+// Чем подозрительна карточка. Дубль — только тот же ШТРИХКОД: одинаковое имя у
+// разных кодов обычное дело, и метка «похожа 100%» сбивала (решение владельца
+// 28.12.2026). Похожие имена — в раскрытой строке, с их кодами.
 function RowPlate({ r, sim }) {
   const dup = sim?.rows?.find(s => s.barcode === r.barcode)
-  const top = sim?.rows?.find(s => s.barcode !== r.barcode && (s.match_kind === 'alias' || (s.score || 0) >= 0.5))
   return (
     <>
-      {/* Метка в два слова; с чем именно совпало — в раскрытой строке («Похожие») */}
-      {dup && <span className="mark red" title={'штрихкод уже в каталоге: ' + dup.name}>дубль</span>}
-      {!dup && top && <span className="mark amber" title={'похожа: ' + top.name}>
-        похожа {top.match_kind === 'alias' ? '· алиас' : Math.round((top.score || 0) * 100) + '%'}</span>}
+      {dup && <span className="mark red" title={'штрихкод уже в каталоге: ' + dup.name}>такой код уже есть</span>}
       {isInternal(r.barcode) && <span className="mark red" title="внутренний код магазина">код «2…»</span>}
       {/* Сбой проверки не должен выглядеть как «дублей нет» */}
       {sim?.error && <span className="mark gray" title={sim.error}>не проверено</span>}
@@ -934,7 +936,7 @@ function QueueRow({ r, sim, seen, open, selecting, sel, long, onTap, onDecide, o
       </div>
       {open && !selecting && (
         <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <div className="muted">{!r.name ? 'Без названия похожих не найти' : sim ? <Similar r={r} sim={sim} /> : 'Ищем похожие…'}</div>
+          <div className="muted">{!r.name && !sim?.rows?.length ? 'Без названия похожих не найти' : sim ? <Similar r={r} sim={sim} /> : 'Ищем похожие…'}</div>
           <div className="row">
             <button className="pill" onClick={onEdit}>{Icon.pencil}Править</button>
             <button className="pill" onClick={onCopy}>Скопировать код</button>
@@ -1019,8 +1021,8 @@ function Similar({ r, sim }) {
   if (!sim.rows.length) return <>Похожих в каталоге нет</>
   return sim.rows.map(s => s.barcode === r.barcode
     ? <div key={s.barcode} className="simrow t-red">{Icon.alert}<span>Уже в каталоге: {s.name}</span></div>
-    : <div key={s.barcode} className="simrow" title={s.barcode}><span className="nm">{s.name}</span>
-        <span>{s.match_kind === 'alias' ? 'алиас' : Math.round((s.score || 0) * 100) + '%'}</span></div>)
+    : <div key={s.barcode} className="simrow two"><span className="nm">{s.name}</span>
+        <span className="num">{s.barcode} · {nameMatch(s)}</span></div>)
 }
 
 // pending — правка карточки из очереди: сохранение через upsert её же и

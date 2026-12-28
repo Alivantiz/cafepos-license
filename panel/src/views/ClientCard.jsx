@@ -4,8 +4,8 @@
 // опасное — в «⋯», остальное — строками «название — значение ›», которые
 // раскрываются на месте (вид — по утверждённому макету 16.12.2026).
 import { useEffect, useRef, useState } from 'react'
-import { api, useApi, fmtDate, daysLeft, daysAgo, calDays, money, agoText, agoFine, plural, paidClaim, hhmm, isPaySos, sosShort } from '../api'
-import { Tag, Modal, toast, confirmDialog, CopyBtn, CopyRow, ActionMenu, Icon, Seg, Tenge, MoneyInput, telHref } from '../ui'
+import { api, useApi, fmtDate, daysLeft, daysAgo, calDays, money, agoText, agoFine, plural, paidClaim, hhmm, isPaySos, sosShort, knowsUpdatesSwitch } from '../api'
+import { Tag, Modal, toast, confirmDialog, CopyBtn, CopyRow, ActionMenu, Icon, Seg, Switch, Tenge, MoneyInput, telHref } from '../ui'
 import { trialState } from './Trials'
 
 const MON = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек']
@@ -350,6 +350,8 @@ export default function ClientCard({ c, kaspiPhone, cities, onBack, onChanged, o
             </Fold>
           )}
 
+          {!trial && c.id && <UpdatesRow c={c} many={pointMembers.length > 1} missing={missingCols.includes('updates_off')} onDone={onChanged} />}
+
           {!trial && (
             <Fold icon={Icon.cloud} title="Облачная копия" sub={<CopyAge c={c} />}>
               <RestoreBlock c={c} licenses={licenses} onChanged={onChanged} />
@@ -418,6 +420,35 @@ function History({ c, rows, many, onChanged }) {
 // касса забирает его при следующем звонке /status, выполняет и отчитывается.
 // Список закрыт с обеих сторон (панель и касса), сюда попадает только то, что
 // касса умеет сама. Ехать в магазин ради «перезапустите программу» не надо.
+// Новые версии кассы. Выключено — касса остаётся на своей, пока не включат.
+// Кассы до 1.41.8 включительно про это не знают и обновятся всё равно — для
+// них переключатель закрыт, чтобы не обещать того, чего не будет.
+function UpdatesRow({ c, many, missing, onDone }) {
+  const [busy, setBusy] = useState(false)
+  const on = !c.updates_off
+  const old = !knowsUpdatesSwitch(c.app_version)
+  const set = async (v) => {
+    if (busy || (!v && !await confirmDialog({
+      title: 'Выключить обновления',
+      message: `Останется на v${c.app_version || '—'}. Исправления тоже не придут.` + (many ? ' Выключится на всей точке.' : ''),
+      confirmText: 'Выключить', cancelText: 'Отмена',
+    }))) return
+    setBusy(true)
+    try { await api('updates/set', { id: c.id, on: v }); toast.ok(v ? 'Обновления включены' : 'Обновления выключены') }
+    catch (e) { toast.err(e.message) } finally { setBusy(false); onDone() }
+  }
+  return (
+    <div className="lr">
+      <span className="tile gray">{Icon.up}</span>
+      <div className="body">
+        <div className="t">Обновления</div>
+        <div className="m">{on ? `v${c.app_version || '—'} · ${old ? 'сначала обновите' : 'новые ставятся сами'}` : <span className="t-amber">выключены · стоит v{c.app_version || '—'}</span>}</div>
+      </div>
+      <Switch on={on} disabled={busy || missing || (on && old)} label="Обновления" onChange={set} />
+    </div>
+  )
+}
+
 const CMD_LABEL = { restart: 'перезапуск кассы', resync: 'обновление справочников' }
 
 function CmdPanel({ c, onDone, missingCols = [] }) {

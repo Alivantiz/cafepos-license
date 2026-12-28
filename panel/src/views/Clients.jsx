@@ -230,7 +230,7 @@ const letter = (name) => {
 function ClientRow({ c, onOpen, sub, nested }) {
   const s = term(c), bad = trouble(c)
   const name = c.customer || c.shop || c.machine_id || c.subject
-  const parts = [bad && <span className="t-red">{bad}</span>, !c.machine_id && 'не активирована', sub, !nested && !bad && c.city].filter(Boolean)
+  const parts = [bad && <span className="t-red">{bad}</span>, !c.machine_id && 'не активирована', c.updates_off && 'без обновлений', sub, !nested && !bad && c.city].filter(Boolean)
   return (
     <button className={'lr' + (nested ? ' nested' : '')} onClick={() => onOpen(c)}>
       {!nested && <span className="tile mono" aria-hidden="true">{letter(name)}</span>}
@@ -295,7 +295,7 @@ function Row({ c, onOpen, sub, nested, compact, on }) {
   const trial = c.kind === 'trial'
   const name = c.customer || c.shop || (trial ? `Без названия ${tail(c.machine_id)}` : c.machine_id || c.subject)
   const left = trial ? trialLeft(trialState(c)) : null
-  const where = nested ? 'касса точки' : [c.city, compact ? null : c.contact].filter(Boolean).join(' · ')
+  const where = nested ? 'касса точки' : [c.updates_off && 'без обновлений', c.city, compact ? null : c.contact].filter(Boolean).join(' · ')
   return (
     <tr onClick={() => onOpen(c)} className={(on ? 'on' : '') + (nested ? ' nested' : '') || undefined}
       aria-selected={on || undefined}>

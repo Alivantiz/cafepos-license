@@ -179,3 +179,11 @@ export function agoText(s, empty = 'связи не было') {
   if (d === 1) return 'вчера'
   return d + ' дн назад'
 }
+
+/** Понимает ли касса переключатель «Обновления»: он появился после 1.41.8. */
+export function knowsUpdatesSwitch(v) {
+  const n = String(v || '').split('-')[0].split('.').map(x => Number(x) || 0)
+  const old = [1, 41, 8]
+  for (let i = 0; i < 3; i++) if ((n[i] || 0) !== old[i]) return (n[i] || 0) > old[i]
+  return false
+}

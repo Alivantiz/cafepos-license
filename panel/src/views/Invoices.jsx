@@ -200,18 +200,26 @@ export default function Invoices({ onReload, onCounts }) {
 
   // Коды из накладной — сразу в словарь написаний. Иначе владелец переписывает
   // те же цифры с фотографии руками, хотя распознавание их уже прочитало.
+  //
+  // Ответ пришёл — меняем вид сразу. Список перечитывается вместе с фото, на
+  // мобильном интернете это секунды, и всё это время кнопка «Привязать»
+  // стояла живой, а строки обещали «привяжется» (27.12.2026).
+  const [bound, setBound] = useState(null)   // { id, data } — пока на экране прежний список
+  const [binding, setBinding] = useState(null)
   const bindCodes = (id) => once(id, async () => {
+    setBinding(id)
     try {
       const r = await api('invoices/bindCodes', { id: Number(id) })
       // «Новых» — те, которых в словаре не было вовсе: они пришли прямо с этой
       // накладной, а не из очереди.
+      if (!r.error && !r.left) setBound({ id, data })
       if (r.error) toast.err('Часть написаний завести не удалось. ' + r.error)
       else toast.ok(r.names
         ? `Привязано написаний: ${r.names}` + (r.added ? ` (новых: ${r.added})` : '')
           + (r.left ? ` — осталось ${r.left}, нажмите ещё раз` : '')
         : 'Ничего не изменилось — эти написания уже разобраны')
       reload()
-    } catch (e) { toast.err(e.message) }
+    } catch (e) { toast.err(e.message) } finally { setBinding(null) }
   })
 
   const remove = async (id) => {
@@ -253,7 +261,9 @@ export default function Invoices({ onReload, onCounts }) {
 
       <div className="grid cards">
       {rows.map(r => {
-        const items = r.items || []
+        const fresh = bound?.id === r.id && bound.data === data
+        const items = (r.items || []).map(it => fresh && it.code && !it.code_dup ? { ...it, code_done: true } : it)
+        const codes = fresh ? 0 : r.code_count
         const states = items.map(codeState)
         const left = states.filter(s => s.act).length
         const src = r.image_b64 ? `data:${r.image_mime || 'image/jpeg'};base64,${r.image_b64}` : null
@@ -323,12 +333,12 @@ export default function Invoices({ onReload, onCounts }) {
 
           {/* Пока вбивают код, нижнего ряда нет: под клавиатурой он оказывался
               вплотную к полю, и «Готово» ловило промах. */}
-          {(r.code_count > 0 || !reviewed) && !String(edit).startsWith(r.id + ':') && (
+          {(codes > 0 || !reviewed) && !String(edit).startsWith(r.id + ':') && (
             <div className="lr btns">
               {/* Кнопка привязки — только когда есть что привязывать */}
-              {r.code_count > 0 && (
+              {codes > 0 && (
                 <button className="pill pri grow big" disabled={busy === r.id} onClick={() => bindCodes(r.id)}>
-                  Привязать {r.code_count} {plural(r.code_count, ['код', 'кода', 'кодов'])}
+                  {binding === r.id ? 'Привязываю…' : `Привязать ${codes} ${plural(codes, ['код', 'кода', 'кодов'])}`}
                 </button>
               )}
               {/* Всегда справа и одного размера: «Привязать» после нажатия
