@@ -2782,8 +2782,12 @@ async function testClaudeUsage() {
 
   const real = global.fetch
   const seen = []
-  let answer = null
+  let answer = null, prices = false
   global.fetch = async (url, init) => {
+    const u = String(url)
+    // Цена накладной: токены последних распознаваний и прайс моделей
+    if (u.includes('mon_ai_invoices?')) { if (!prices) throw new TypeError('нет связи'); return new Response(JSON.stringify([{ model: 'claude-sonnet-5', in_tokens: 4000, out_tokens: 3000 }, { model: 'claude-sonnet-5', in_tokens: 5000, out_tokens: 4000 }, { model: 'снятая', in_tokens: 9, out_tokens: 9 }]), { status: 200 }) }
+    if (u.endsWith('/parse-invoice')) return new Response(JSON.stringify({ models: [{ id: 'anthropic:claude-sonnet-5', in: 2, out: 10 }] }), { status: 200 })
     seen.push({ url: String(url), init })
     return typeof answer === 'function' ? answer() : new Response(JSON.stringify(answer), { status: answer?.ok === false && answer.reason === 'bad_budget' ? 400 : 200 })
   }
@@ -2803,6 +2807,9 @@ async function testClaudeUsage() {
     assert.strictEqual(seen[0].init.body, '{}', 'без save — только посчитать')
     assert.ok(!JSON.stringify(seen[0].init).includes('sk-ant'), 'админский ключ из окружения панели никуда не уходит')
 
+    prices = true
+    assert.deepStrictEqual((await (await call({})).json()).invoice, { usd: 0.044, n: 2 }, 'средняя цена накладной; модель без прайса не считаем')
+    prices = false
     seen.length = 0
     await call({ save: { topup_usd: 50, topup_at: '2026-12-01', threshold_usd: 10 }, лишнее: 1 })
     assert.deepStrictEqual(JSON.parse(seen[0].init.body), { save: { topup_usd: 50, topup_at: '2026-12-01', threshold_usd: 10 } }, 'пересылаем только save')
@@ -2872,14 +2879,12 @@ async function testClaudeUsage() {
   fs.unlinkSync(out)
   assert.strictEqual(mod.usd(12.345), '$12.35')
   assert.strictEqual(mod.usd(null), '—')
-assert.strictEqual(mod.untilSub(null), 'нет пополнения')
-  assert.strictEqual(mod.untilDate({ remaining_usd: -1, days_left: 0 }), 'кончилось')
-  assert.strictEqual(mod.untilSub({ remaining_usd: -1, days_left: 0 }), 'распознавание встанет')
-  assert.strictEqual(mod.untilSub({ remaining_usd: 30, days_left: null }), 'расхода за неделю не было')
-  assert.strictEqual(mod.untilDate({ remaining_usd: 30, days_left: null }), '—')
-  assert.strictEqual(mod.untilSub({ remaining_usd: 30, days_left: 39.9 }), '≈ 39 дн')
-  assert.strictEqual(mod.untilDate({ remaining_usd: 4.39, days_left: 39.9 }, Date.parse('2026-12-16T12:00:00')), '24 янв', 'хватит до: сегодня + полные дни')
-  assert.strictEqual(mod.untilSub({ remaining_usd: 0.5, days_left: 0.4 }), 'меньше суток')
+  assert.strictEqual(mod.invoicesLeft(5.82, 0.0412), 140, '141 → 140: две значащие цифры')
+  assert.strictEqual(mod.invoicesLeft(99.99, 0.0412), 2400)
+  assert.strictEqual(mod.invoicesLeft(0.3, 0.0412), 7)
+  assert.strictEqual(mod.invoicesLeft(-1, 0.0412), 0)
+  assert.strictEqual(mod.invoicesLeft(5, undefined), null, 'цена неизвестна — не выдумываем')
+  assert.strictEqual(mod.invoicesLeft(null, 0.04), null, 'остаток не вписан')
   assert.deepStrictEqual(mod.budgetFromForm({ topup: '50,5', at: '2026-12-01', thr: '' }), { topup_usd: 50.5, topup_at: '2026-12-01' }, 'пустой порог — умолчание функции')
   assert.deepStrictEqual(mod.budgetFromForm({ topup: '50', at: '2026-12-01', thr: '5' }), { topup_usd: 50, topup_at: '2026-12-01', threshold_usd: 5 })
   assert.strictEqual(mod.budgetFromForm({ topup: '', at: '2026-12-01' }), null, 'без суммы не сохраняем')

@@ -460,6 +460,30 @@ const LIC_FN_URL = 'https://uvuzotcilselezjwrpmb.supabase.co/functions/v1/status
 export const modelCost = (m, inTok, outTok) =>
   ((inTok || 0) / 1e6 * (m?.in ?? 0)) + ((outTok || 0) / 1e6 * (m?.out ?? 0))
 
+/** Средняя цена накладной, $: по записанным токенам последних распознаваний. null — посчитать не по чему. */
+export function invoiceCost(rows, models) {
+  let usd = 0, n = 0
+  for (const r of rows || []) {
+    const m = (models || []).find(x => bareModel(x.id) === bareModel(r.model))
+    if (!m || !(r.in_tokens > 0 || r.out_tokens > 0)) continue
+    usd += modelCost(m, r.in_tokens, r.out_tokens); n++
+  }
+  return n && usd > 0 ? { usd: usd / n, n } : null
+}
+
+// Сколько стоит одна накладная — для «хватит на столько-то». Не ответило —
+// карточка обойдётся без этой строки, счёт из-за неё не пропадает.
+async function invoicePrice(db2) {
+  if (!db2.url || !db2.headers) return null
+  try {
+    const [r, fn] = await Promise.all([
+      sbFetch(`${db2.url}/rest/v1/mon_ai_invoices?select=model,in_tokens,out_tokens&in_tokens=not.is.null&order=created_at.desc&limit=100`, { headers: db2.headers }),
+      fnModels(),
+    ])
+    return r.ok ? invoiceCost(await r.json(), fn?.models) : null
+  } catch { return null }
+}
+
 // Функция отвечает на GET версией и списком моделей. Секретов там нет —
 // только имена провайдеров, у которых нашёлся ключ.
 async function fnModels() {
@@ -1503,6 +1527,7 @@ export default {
       if (pathname === '/api/claude/usage') {
         const body = await request.json().catch(() => ({}))
         const payload = body && 'save' in body ? { save: body.save } : body && 'saveMain' in body ? { saveMain: body.saveMain } : {}
+        const price = invoicePrice(sb2(env))
         let r
         try {
           r = await fetch(`${db.url}/functions/v1/claude-usage`, {
@@ -1511,7 +1536,8 @@ export default {
           })
         } catch { return json({ error: 'Функция claude-usage не ответила' }, 504) }
         const reply = claudeUsageReply(r.status, await r.json().catch(() => null))
-        return json(reply.body, reply.status)
+        const invoice = reply.body.ok ? await price : null
+        return json(invoice ? { ...reply.body, invoice } : reply.body, reply.status)
       }
 
       // --- Лимиты сервисов (блок «Сервисы» на «Сводке») -----------------------

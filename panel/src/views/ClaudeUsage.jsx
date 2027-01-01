@@ -11,7 +11,7 @@
 // Мало (ниже порога или хватит меньше чем на неделю) — push на телефон раз в
 // сутки, его шлёт push-notify.
 import { useEffect, useState } from 'react'
-import { api, useApi } from '../api'
+import { api, useApi, plural } from '../api'
 import { toast, Icon, LoadState } from '../ui'
 
 export const usd = (n) => (n == null || !Number.isFinite(Number(n)) ? '—' : '$' + Number(n).toFixed(2))
@@ -21,21 +21,21 @@ const MONTHS = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'и�
 
 const dayMonth = (iso) => { const t = new Date(iso); return `${t.getDate()} ${MONTHS[t.getMonth()]}` }
 
-/** До какого числа хватит при среднем расходе: «24 янв». now — для тестов. */
-export function untilDate(b, now = Date.now()) {
-  if (!b) return '—'
-  if (b.remaining_usd <= 0) return 'кончилось'
-  if (b.days_left == null) return '—'
-  const t = new Date(now + Math.floor(b.days_left) * 86400000)
-  return `${t.getDate()} ${MONTHS[t.getMonth()]}`
+/**
+ * На сколько накладных хватит остатка: «≈ 140». В накладных, а не в днях:
+ * средний расход за неделю при редких накладных обещал деньги до 2058 года
+ * (01.01.2027), а цена одной накладной почти не меняется. Две значащие цифры —
+ * точнее мы не знаем (фото блюд и вопросы о продажах сюда не входят).
+ */
+export function invoicesLeft(left, per) {
+  if (!(per > 0) || left == null) return null
+  const n = Math.floor(Math.max(0, left) / per)
+  const k = 10 ** Math.max(0, String(n).length - 2)
+  return Math.floor(n / k) * k
 }
-export function untilSub(b) {
-  if (!b) return 'нет пополнения'
-  if (b.remaining_usd <= 0) return 'распознавание встанет'
-  if (b.days_left == null) return 'расхода за неделю не было'
-  const d = Math.floor(b.days_left)
-  return d < 1 ? 'меньше суток' : `≈ ${d} дн`
-}
+const num = (n) => n.toLocaleString('ru-RU')
+const inv = (n) => `${num(n)} ${plural(n, ['накладная', 'накладные', 'накладных'])}`
+const cents = (per) => { const c = Math.max(1, Math.round(per * 100)); return `по ${c} ${plural(c, ['центу', 'цента', 'центов'])}` }
 
 /** Поля формы → то, что принимает функция. null — заполнено не до конца. */
 export function budgetFromForm(f) {
@@ -107,6 +107,8 @@ export default function ClaudeUsage() {
       день <b>{usd(x.avg_daily_usd)}</b><span className="sep">·</span>месяц <b>{usd(x.month.usd)}</b><span className="sep">·</span>вчера <b>{usd(x.yesterday_usd)}</b>
     </div>
   )
+  const per = d?.invoice?.usd
+  const spareLeft = invoicesLeft(b?.remaining_usd, per), mainLeft = invoicesLeft(main?.left_usd, per)
   const spare = d?.ok && (
     <>
       <div className="cells">
@@ -116,9 +118,9 @@ export default function ClaudeUsage() {
           <div className="cell-c">{d.budget ? `с ${dm(d.budget.topup_at)}${d.through ? ' по ' + dm(d.through) : ''}` : '—'}</div>
         </div>
         <div className="cell">
-          <div className="cell-l">Хватит до</div>
-          <div className={'cell-n' + low}>{untilDate(b)}</div>
-          <div className="cell-c">{untilSub(b)}</div>
+          <div className="cell-l">Хватит на</div>
+          <div className={'cell-n' + low}>{b && b.remaining_usd <= 0 ? 'кончилось' : spareLeft == null ? '—' : '≈ ' + num(spareLeft)}</div>
+          <div className="cell-c">{b && b.remaining_usd <= 0 ? 'распознавание встанет' : spareLeft == null ? 'нет данных' : `${plural(spareLeft, ['накладную', 'накладные', 'накладных'])} ${cents(per)}`}</div>
         </div>
       </div>
       {sums(d)}
@@ -147,7 +149,7 @@ export default function ClaudeUsage() {
                 <div className="cell">
                   <div className="cell-l">Осталось</div>
                   <div className={'cell-n' + (main.active === false ? ' red' : '')}>{usd(main.left_usd)}</div>
-                  <div className="cell-c">{main.active === false ? 'платит запасной' : main.error ? '—' : main.left_usd == null ? 'впишите остаток' : `из ${usd(main.of_usd).replace('.00', '')}`}</div>
+                  <div className="cell-c">{main.active === false ? 'платит запасной' : main.error ? '—' : main.left_usd == null ? 'впишите остаток' : mainLeft ? `≈ ${inv(mainLeft)}` : `из ${usd(main.of_usd).replace('.00', '')}`}</div>
                 </div>
                 <div className="cell">
                   <div className="cell-l">Обновится</div>
